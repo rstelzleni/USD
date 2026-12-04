@@ -1,0 +1,139 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Inherited animation other than transforms. A constant displayColor animated on an Xform is inherited by descendant meshes, except one that authors its own. Visibility toggles on two nested Xforms combine on a leaf mesh; a statically invisible mesh under an animated parent stays invisible, so it must get no track."
+            string[] expectNoTracks = ["/World/Tinted/Overrides.primvars:displayColor", "/World/Outer/Hidden.visibility"]
+            string[] expectTracks = ["/World/Tinted/Inherits.primvars:displayColor", "/World/Tinted/Sub/DeepInherits.primvars:displayColor", "/World/Outer/Inner/Leaf.visibility"]
+            double3[] requests = [(1, 12, 1), (1, 12, 4)]
+        }
+    }
+    endTimeCode = 12
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def Xform "Tinted"
+    {
+        color3f[] primvars:displayColor (
+            interpolation = "constant"
+        )
+        color3f[] primvars:displayColor.timeSamples = {
+            1: [(0.083333336, 0.5, 0.5)],
+            2: [(0.16666667, 0.5, 0.5)],
+            3: [(0.25, 0.5, 0.5)],
+            4: [(0.33333334, 0.5, 0.5)],
+            5: [(0.41666666, 0.5, 0.5)],
+            6: [(0.5, 0.5, 0.5)],
+            7: [(0.5833333, 0.5, 0.5)],
+            8: [(0.6666667, 0.5, 0.5)],
+            9: [(0.75, 0.5, 0.5)],
+            10: [(0.8333333, 0.5, 0.5)],
+            11: [(0.9166667, 0.5, 0.5)],
+            12: [(1, 0.5, 0.5)],
+        }
+
+        def Mesh "Inherits"
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+            point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "faceVarying"
+            )
+            uniform token subdivisionScheme = "none"
+        }
+
+        def Xform "Sub"
+        {
+            def Mesh "DeepInherits"
+            {
+                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+                int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+                point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "faceVarying"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+        }
+
+        def Mesh "Overrides"
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+            point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+            color3f[] primvars:displayColor = [(0, 1, 0)] (
+                interpolation = "constant"
+            )
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "faceVarying"
+            )
+            uniform token subdivisionScheme = "none"
+        }
+    }
+
+    def Xform "Outer"
+    {
+        token visibility.timeSamples = {
+            1: "inherited",
+            2: "inherited",
+            3: "inherited",
+            4: "invisible",
+            5: "invisible",
+            6: "invisible",
+            7: "inherited",
+            8: "inherited",
+            9: "inherited",
+            10: "inherited",
+            11: "inherited",
+            12: "inherited",
+        }
+
+        def Xform "Inner"
+        {
+            token visibility.timeSamples = {
+                1: "inherited",
+                2: "inherited",
+                3: "inherited",
+                4: "inherited",
+                5: "inherited",
+                6: "inherited",
+                7: "inherited",
+                8: "invisible",
+                9: "invisible",
+                10: "invisible",
+                11: "inherited",
+                12: "inherited",
+            }
+
+            def Mesh "Leaf"
+            {
+                int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+                int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+                point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+                texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                    interpolation = "faceVarying"
+                )
+                uniform token subdivisionScheme = "none"
+            }
+        }
+
+        def Mesh "Hidden"
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+            point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+            texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+                interpolation = "faceVarying"
+            )
+            uniform token subdivisionScheme = "none"
+            token visibility = "invisible"
+        }
+    }
+}
+

@@ -49,7 +49,6 @@ def new_stage(out_dir, name, start=1, end=24, tcps=24, set_range=True):
         stage.SetStartTimeCode(start)
         stage.SetEndTimeCode(end)
     stage.SetTimeCodesPerSecond(tcps)
-    stage.SetFramesPerSecond(tcps)
     return stage
 
 
@@ -205,14 +204,25 @@ def case_rotation_past_360(out):
     op = c.AddRotateXYZOp()
     for f in frames(1, 60):
         op.Set(Gf.Vec3f(0, 12.0 * (f - 1), 0), f)
+    # Eased, reverse direction, translate-then-rotate op order: the shape
+    # of the user's example.usda (0 to -720, up to ~36 degrees per frame).
+    r = cube(s, '/World/Reverse')
+    r.AddTranslateOp().Set(Gf.Vec3d(1.5, 0, 0))
+    rop = r.AddRotateXYZOp()
+    for f in frames(1, 60):
+        u = (f - 1) / 59.0
+        ease = 1.0 - (1.0 - u) ** 2  # ease-out
+        rop.Set(Gf.Vec3f(0, -720.0 * ease, 0), f)
     describe(s,
-        'Euler rotation passing 360 degrees at 12 degrees per frame. Values '
-        'at sample frames must match. Between samples, matrix tracks '
+        'Euler rotation passing 360 degrees at 12 degrees per frame, and an '
+        'eased reverse rotation to -720 (translate then rotate). Values at '
+        'sample frames must match. Between samples, matrix tracks '
         'interpolated as TRS take the shortest path, which diverges from '
         'USD\'s linear Euler interpolation once a step exceeds 180 degrees '
         '(stride 16 here).',
-        requests=[(1, 60, 1), (1, 60, 16)],
-        expect_tracks=mesh_tracks('/World/Spinner', 'transform'),
+        requests=[(1, 60, 1), (1, 60, 4), (1, 60, 16)],
+        expect_tracks=mesh_tracks('/World/Spinner', 'transform')
+            + mesh_tracks('/World/Reverse', 'transform'),
         known_limitation='TRS shortest-path interpolation between sparse '
             'samples differs from Euler interpolation for steps over 180 '
             'degrees.',
@@ -230,8 +240,10 @@ def case_sparse_samples(out):
         'Sparse and fractional samples (1, 2, 7.5, 50). Requests with stride '
         '1 and 4, and a range entirely between samples, sample USD\'s own '
         'interpolation at the requested frames. Also requests outside the '
-        'authored range (held values).',
-        requests=[(1, 50, 1), (1, 50, 4), (10, 20, 1), (60, 70, 1)],
+        'authored range (held values), and subframe requests at stride 0.25, '
+        'one straddling the fractional sample at 7.5.',
+        requests=[(1, 50, 1), (1, 50, 4), (10, 20, 1), (60, 70, 1),
+                  (1, 3, 0.25), (7, 8, 0.25)],
         expect_tracks=mesh_tracks('/World/Cube', 'transform'))
     save(s)
 
@@ -506,6 +518,125 @@ def case_topology_change(out):
     save(s)
 
 
+def case_hierarchical_primvars_visibility(out):
+    s = new_stage(out, 'hierarchical_primvars_visibility', 1, 12)
+    tinted = UsdGeom.Xform.Define(s, '/World/Tinted')
+    pv = UsdGeom.PrimvarsAPI(tinted).CreatePrimvar(
+        'displayColor', Sdf.ValueTypeNames.Color3fArray,
+        UsdGeom.Tokens.constant)
+    for f in frames(1, 12):
+        pv.Set(Vt.Vec3fArray([(f / 12.0, 0.5, 0.5)]), f)
+    cube(s, '/World/Tinted/Inherits')
+    UsdGeom.Xform.Define(s, '/World/Tinted/Sub')
+    cube(s, '/World/Tinted/Sub/DeepInherits')
+    own = cube(s, '/World/Tinted/Overrides')
+    UsdGeom.PrimvarsAPI(own).CreatePrimvar(
+        'displayColor', Sdf.ValueTypeNames.Color3fArray,
+        UsdGeom.Tokens.constant).Set(Vt.Vec3fArray([(0, 1, 0)]))
+
+    outer = UsdGeom.Xform.Define(s, '/World/Outer')
+    ov = outer.CreateVisibilityAttr()
+    inner = UsdGeom.Xform.Define(s, '/World/Outer/Inner')
+    iv = inner.CreateVisibilityAttr()
+    for f in frames(1, 12):
+        ov.Set(UsdGeom.Tokens.invisible if 4 <= f <= 6
+               else UsdGeom.Tokens.inherited, f)
+        iv.Set(UsdGeom.Tokens.invisible if 8 <= f <= 10
+               else UsdGeom.Tokens.inherited, f)
+    cube(s, '/World/Outer/Inner/Leaf')
+    hidden = cube(s, '/World/Outer/Hidden')
+    hidden.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+    describe(s,
+        'Inherited animation other than transforms. A constant displayColor '
+        'animated on an Xform is inherited by descendant meshes, except one '
+        'that authors its own. Visibility toggles on two nested Xforms '
+        'combine on a leaf mesh; a statically invisible mesh under an '
+        'animated parent stays invisible, so it must get no track.',
+        requests=[(1, 12, 1), (1, 12, 4)],
+        expect_tracks=['/World/Tinted/Inherits.primvars:displayColor',
+                       '/World/Tinted/Sub/DeepInherits.primvars:displayColor',
+                       '/World/Outer/Inner/Leaf.visibility'],
+        expect_no_tracks=['/World/Tinted/Overrides.primvars:displayColor',
+                          '/World/Outer/Hidden.visibility'])
+    save(s)
+
+
+def case_point_instancer_nested(out):
+    s = new_stage(out, 'point_instancer_nested', 1, 24)
+    # A native-instancing prototype with internal animation.
+    proto = s.CreateClassPrim('/Protos/Fan')
+    proto.SetTypeName('Xform')
+    spin = UsdGeom.Xform.Define(s, '/Protos/Fan/Spin')
+    r = spin.AddRotateZOp()
+    for f in frames(1, 24):
+        r.Set(15.0 * f, f)
+    quad(s, '/Protos/Fan/Spin/Blade')
+
+    n = 3
+    pi = UsdGeom.PointInstancer.Define(s, '/World/PI')
+    # Prototype 0: animation inside a point-instancer prototype.
+    wob = UsdGeom.Xform.Define(s, '/World/PI/Protos/Wobbler')
+    w = wob.AddRotateXOp()
+    for f in frames(1, 24):
+        w.Set(10.0 * math.sin(0.5 * f), f)
+    quad(s, '/World/PI/Protos/Wobbler/Plate')
+    # Prototype 1: a native instance (with internal animation) inside a
+    # point-instancer prototype.
+    holder = UsdGeom.Xform.Define(s, '/World/PI/Protos/FanHolder')
+    fan = UsdGeom.Xform.Define(s, '/World/PI/Protos/FanHolder/Fan')
+    fan.GetPrim().GetReferences().AddInternalReference('/Protos/Fan')
+    fan.GetPrim().SetInstanceable(True)
+    pi.CreatePrototypesRel().SetTargets([wob.GetPath(), holder.GetPath()])
+    pi.CreateProtoIndicesAttr(Vt.IntArray([0, 1] * n))
+    pos = pi.CreatePositionsAttr()
+    for f in frames(1, 24):
+        pos.Set(Vt.Vec3fArray(
+            [(2 * k, 0.1 * f * (k % 2), 0) for k in range(2 * n)]), f)
+    describe(s,
+        'Point instancer whose prototypes contain animation: one with an '
+        'animated Xform inside the prototype, one holding a native instance '
+        'whose prototype is itself animated (nested instancing), plus '
+        'animated positions. Compared as per-drawn-instance world matrices.',
+        requests=[(1, 24, 1), (1, 24, 4)])
+    save(s)
+
+
+def case_spline_discontinuity(out):
+    s = new_stage(out, 'spline_discontinuity', 1, 24)
+    m = cube(s, '/World/Jumper')
+    rz = m.AddRotateZOp()
+    sp = Ts.Spline('float')
+    sp.SetKnot(Ts.Knot(typeName='float', time=1, value=0,
+                       nextInterp=Ts.InterpLinear))
+    # Dual-valued knot: approaches 90 from the left, jumps to 180 at 12.
+    sp.SetKnot(Ts.Knot(typeName='float', time=12, preValue=90, value=180,
+                       nextInterp=Ts.InterpLinear))
+    sp.SetKnot(Ts.Knot(typeName='float', time=24, value=200,
+                       nextInterp=Ts.InterpLinear))
+    rz.GetAttr().SetSpline(sp)
+    bulb = UsdLux.SphereLight.Define(s, '/World/Bulb')
+    isp = Ts.Spline('float')
+    isp.SetKnot(Ts.Knot(typeName='float', time=1, value=10,
+                        nextInterp=Ts.InterpLinear))
+    isp.SetKnot(Ts.Knot(typeName='float', time=8, preValue=20, value=5,
+                        nextInterp=Ts.InterpHeld))
+    isp.SetKnot(Ts.Knot(typeName='float', time=16, value=50,
+                        nextInterp=Ts.InterpLinear))
+    bulb.CreateIntensityAttr().SetSpline(isp)
+    describe(s,
+        'Dual-valued spline knots (value jumps at a knot), on rotateZ and on '
+        'light intensity, plus a held segment. Integer and subframe samples '
+        'must match USD exactly, including on either side of the jump. '
+        'Interpolating across a jump between sparse samples cannot '
+        'reproduce it, so mid-frame checks at stride 4 are a limitation.',
+        requests=[(1, 24, 1), (11, 13, 0.25), (7, 9, 0.25), (1, 24, 4)],
+        expect_tracks=['/World/Jumper.transform', '/World/Bulb.intensity'],
+        known_limitation='Linear interpolation between sparse samples '
+            'cannot represent a discontinuity between them.',
+        limitation_checks=['interpolatedMidFrames@stride4'])
+    save(s)
+
+
 def _spline(type_name, knots, interp=Ts.InterpCurve, post_extrap=None):
     sp = Ts.Spline(type_name)
     for t, v in knots:
@@ -653,16 +784,19 @@ CASES = [
     case_constant_in_range,
     case_visibility,
     case_primvars,
+    case_hierarchical_primvars_visibility,
     case_camera,
     case_lights,
     case_material,
     case_point_instancer,
     case_point_instancer_invisible_ids,
+    case_point_instancer_nested,
     case_native_instancing,
     case_vertex_anim,
     case_subdiv_vertex_anim,
     case_topology_change,
     case_splines,
+    case_spline_discontinuity,
     case_value_clips,
     case_skel_simple,
 ]

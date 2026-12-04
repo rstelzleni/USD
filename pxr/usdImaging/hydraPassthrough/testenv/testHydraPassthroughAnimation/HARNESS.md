@@ -1,6 +1,6 @@
 # Animation test harness (stages 0-2)
 
-Status: draft for review, 2026-12-03. Once approved, everything marked
+Status: draft for review (revised 2026-12-04 after first review). Once approved, everything marked
 **frozen** below is locked: implementation agents may read it but not
 change it. Changes to frozen files go through the user.
 
@@ -40,15 +40,17 @@ Not committed (licence). Used when present, skipped with a visible
 - `HDPT_ANIM_PIXAR_SKEL_DIR` → the `UsdSkelExamples` directory.
   Uses `HumanFemale/HumanFemale.walk.usd` and
   `HumanFemale/HumanFemale.keepAlive.usd`.
-- `HDPT_ANIM_EXTRA_ASSETS` → colon-separated list of extra `.usd*`
-  files, run through the generic checks only (I1, I3-completeness, I4,
-  I6). `example.usda` from python-for-prim-properties goes here.
+- `HDPT_ANIM_EXTRA_ASSETS` → optional colon-separated list of extra
+  `.usd*` files, run through the generic checks only (I1,
+  I3-completeness, I4, I6). Empty by default; a hook for trying
+  real-world assets as they come up. (`example.usda` was dropped: its
+  coverage is now in `rotation_past_360`.)
 
 External assets get the generic checks with their own authored range,
 requested at stride 1, at stride 4, and as two halves.
 
-In the experiment container these live at `/data/pixar/UsdSkelExamples`
-and `/data/external/example.usda`.
+In the experiment container the Pixar examples live at
+`/data/pixar/UsdSkelExamples`.
 
 ## Adapter contract
 
@@ -66,9 +68,7 @@ container types, property naming details inside the C++ code).
         # stage 2: corner-to-vertex mapping / topology hash
 
     Snapshot: objectId -> {property -> value}
-      objectId   the authored USD prim path of the object (for meshes
-                 drawn through native instancing: the prototype mesh
-                 path plus the instance origin, see I2-native)
+      objectId   a USD path for the object; see "Object ids" below
       property   track property names from the plan: transform,
                  visibility, points, normals, instanceTransforms,
                  instanceIndices, primvars:<name>, focalLength, ...,
@@ -80,6 +80,51 @@ container types, property naming details inside the C++ code).
     Track: objectId, property, frames (list[float]),
            values (list, one per frame, same value form as Snapshot),
            interpolation ('step' | 'linear')
+
+### Object ids
+
+Hydra ids are not usable as ids: for instanced meshes they contain
+generated components (`ForInstancer<hash>`, `UsdNiPropagatedPrototypes/
+.../__Prototype_1/UsdNiInstancer/UsdNiPrototype/...`). The adapter maps
+each object to a USD path:
+
+- Non-instanced objects: the authored prim path.
+- Point-instancer prototype meshes: the authored path of the mesh under
+  the instancer's prototype (e.g. `/World/PI/Protos/Wobbler/Plate`),
+  i.e. the Hydra id with the generated components removed. One object
+  per prototype mesh; its instances are identified by
+  `instanceIndices` (authored point indices).
+- Meshes drawn through native instancing (including native instances
+  nested inside point-instancer prototypes): the prototype-relative mesh
+  path. Each drawn instance is then identified by its instance origin
+  path (from the render data's instancer table), giving instance-proxy
+  paths such as `/World/Widget0/Spin/Blade`.
+
+The frozen checks verify that the mapping is one-to-one and that every
+objectId (and every instance-proxy path derived from it) names a prim
+that exists on the stage. That way a wrong mapping fails loudly instead
+of silently pairing the wrong objects.
+
+### Instanced meshes
+
+For any mesh with an `instancerId`, the checks compare **drawn-instance
+world matrices**, computed in `checks.py` with the MeshData contract
+(`world_i = transform * instanceTransforms[i]`, Gf row-vector
+convention), keyed by:
+
+- point instancers: (objectId, instance index);
+- native instancing: instance-proxy path;
+- nested instancing where a drawn instance can't be keyed by either:
+  the multiset of world matrices per objectId (order-insensitive, as
+  the existing instancing tests do).
+
+Which property carries the animation (`transform` on the prototype
+mesh, `instanceTransforms`, or both) is an implementation choice and
+is not checked; only the resulting drawn-instance matrices are. The
+`instanceTransforms` and `instanceIndices` tracks are still subject to
+I3 (minimality) and I5 (dedupe).
+
+### Interpolation
 
 Matrix-valued tracks are handed to the checks as `Gf.Matrix4d` per
 frame regardless of the wire encoding. If the wire format is TRS, the
@@ -126,15 +171,18 @@ the incremental `SetTime` loop.
 Independent of hydraPassthrough entirely; `oracle.py` computes:
 - transform: `UsdGeomXformCache(f).GetLocalToWorldTransform(prim)`.
 - visibility: `UsdGeomImageable.ComputeVisibility(f)`.
-- instanceTransforms: `PointInstancer.ComputeInstanceTransformsAtTime`
-  composed with the instancer's local-to-world (the existing
-  instancing-test convention), compared order-insensitively by
-  instance index.
-- native instancing (I2-native): per instance origin path, world
-  transform of the prototype mesh composed with the instance's
-  world transform.
-- focalLength, intensity, color, displayColor (constant/uniform),
-  params:diffuseColor: `attr.Get(f)` (evaluates splines and clips).
+- point-instanced drawn instances: `ComputeInstanceTransformsAtTime`
+  composed with the instancer's local-to-world, then with the
+  prototype mesh's transform relative to the prototype root (which may
+  itself be animated), keyed by instance index.
+- native-instanced drawn instances (I2-native): the instance proxy's
+  `GetLocalToWorldTransform(f)`, keyed by instance-proxy path.
+- nested (native inside a point-instancer prototype): per point
+  instance, the composition of the above; compared as a multiset.
+- focalLength, intensity, color, params:diffuseColor: `attr.Get(f)`
+  (evaluates splines, including dual-valued knots, and clips).
+- displayColor (constant/uniform), including inherited:
+  `PrimvarsAPI.FindPrimvarWithInheritance(name).Get(f)`.
 - skel_simple points: `UsdSkel.Cache` + `SkinningQuery.ComputeSkinnedPoints`
   at f, compared after mapping through the base mesh's extraction
   (order-insensitive per extracted vertex position set if no mapping
@@ -182,11 +230,21 @@ response includes its endpoint frames.
   Also applied to the existing hydraPassthrough test scenes.
 
 **I8 — Interpolation between samples.**
-For stride > 1 requests, evaluate tracks with the harness interpolator
-at the skipped frames and compare with `render_frame`. Expected to
-hold for slowly varying data at stride ≤ 4. `rotation_past_360` at
-stride 16 is a declared limitation (`interpolatedMidFrames@stride16`).
-Step-interpolated properties (visibility) must match exactly.
+Stride is the step between sampled time codes. Stride 4 means frames
+1, 5, 9, ...; stride 0.25 means subframes 1, 1.25, 1.5, ...
+
+- Subframe requests (stride < 1) are sampled requests like any other,
+  so I1 and I2 apply at every subframe: they must match USD exactly,
+  including on either side of a dual-valued spline knot.
+- For stride > 1 requests, evaluate tracks with the harness
+  interpolator at the skipped integer frames and at the .25/.5/.75
+  subframes between samples, and compare with `render_frame`, with
+  1e-3 relative tolerance on positions. Expected to hold for slowly
+  varying data at stride ≤ 4.
+- Declared limitations: `rotation_past_360` at stride 16
+  (`interpolatedMidFrames@stride16`), `spline_discontinuity` at
+  stride 4 (`interpolatedMidFrames@stride4`).
+- Step-interpolated properties (visibility) must match exactly.
 
 **I9 — Unsupported cases are explicit.**
 - `topology_change`: a warning is emitted (captured via
@@ -215,30 +273,42 @@ render settings, limitations).
 | canonical_late_start | startTimeCode after first sample |
 | canonical_no_start | no range authored → EarliestTime |
 | xform_hierarchy | inherited animation; static sibling gets nothing |
-| rotation_past_360 | sample-frame exactness; TRS limitation at stride 16 |
-| sparse_samples | sparse/fractional samples, out-of-range requests |
+| rotation_past_360 | past-360 and eased reverse to -720 (replaces example.usda); TRS limitation at stride 16 |
+| sparse_samples | sparse/fractional samples, out-of-range and subframe requests |
 | constant_in_range | dedupe rule both ways |
 | visibility | mesh and inherited visibility, step |
 | primvars_displayColor | 4 interpolations through the vertex mapping |
+| hierarchical_primvars_visibility | inherited displayColor (with an override); nested visibility; static-invisible child |
 | camera | transform + focalLength; static focusDistance |
 | lights | intensity/color/transform; static light |
 | material | params:diffuseColor; static roughness |
 | point_instancer | animated positions/orientations |
 | point_instancer_invisibleIds | varying instance count (open question) |
+| point_instancer_nested | animation inside a PI prototype; animated native instance nested in a PI prototype |
 | native_instancing | prototype-internal + per-instance animation |
 | vertex_anim | points/normals tracks; welding exclusion |
 | subdiv_vertex_anim | refined points per frame (refineLevel 1) |
 | topology_change | warn + hold |
 | splines | bezier/held/linear+loop; flat spline dedupes |
+| spline_discontinuity | dual-valued knots; subframes either side of the jump |
 | value_clips | clip-driven animation across a clip switch |
 | skel_simple | CPU-skinned points (committed skel stand-in) |
 | HumanFemale walk / keepAlive (external) | real-world skel at scale |
-| example.usda (external) | Euler rotation samples |
 
-## Decisions needed from the user before freezing
+## Decisions (answered 2026-12-04)
 
-1. objectId convention: authored prim path (proposed) vs Hydra id.
-2. Whether `debug_counts` (I0) may add a debug-only accessor to the
-   C++ API, or should use perf counters only.
-3. I8 tolerance and the stride ≤ 4 expectation.
-4. Whether I10 should fail on a regression threshold later.
+1. Object ids: USD paths as described in "Object ids" (authored path,
+   prototype-relative path for instancers, instance-proxy paths for
+   drawn native instances).
+2. `debug_counts` (I0) may add a debug-only accessor to the C++ API.
+3. I8: 1e-3 relative tolerance; checked at skipped frames and at
+   .25/.5/.75 between samples; expected to hold at stride ≤ 4.
+4. I10 is report-only. Revisit if performance turns out fragile.
+5. Redundant skel coverage (`skel_simple` alongside HumanFemale) is
+   wanted; more cases may be added as they come up.
+6. `example.usda` dropped; its coverage is folded into
+   `rotation_past_360`.
+
+Storm is not a usable reference (its values can't be extracted, which
+is why hydraPassthrough exists). Matching the USD API oracle (I2) is
+the accepted definition of correct.

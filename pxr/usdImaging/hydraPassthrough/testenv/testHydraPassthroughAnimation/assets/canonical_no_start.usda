@@ -8,7 +8,6 @@
             double3[] requests = [(5, 15, 1)]
         }
     }
-    framesPerSecond = 24
     metersPerUnit = 1
     timeCodesPerSecond = 24
     upAxis = "Y"

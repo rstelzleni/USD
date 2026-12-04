@@ -2,16 +2,15 @@
 (
     customLayerData = {
         dictionary animTest = {
-            string description = "Euler rotation passing 360 degrees at 12 degrees per frame. Values at sample frames must match. Between samples, matrix tracks interpolated as TRS take the shortest path, which diverges from USD's linear Euler interpolation once a step exceeds 180 degrees (stride 16 here)."
+            string description = "Euler rotation passing 360 degrees at 12 degrees per frame, and an eased reverse rotation to -720 (translate then rotate). Values at sample frames must match. Between samples, matrix tracks interpolated as TRS take the shortest path, which diverges from USD's linear Euler interpolation once a step exceeds 180 degrees (stride 16 here)."
             string[] expectNoTracks = []
-            string[] expectTracks = ["/World/Spinner.transform"]
+            string[] expectTracks = ["/World/Spinner.transform", "/World/Reverse.transform"]
             string knownLimitation = "TRS shortest-path interpolation between sparse samples differs from Euler interpolation for steps over 180 degrees."
             string[] limitationChecks = ["interpolatedMidFrames@stride16"]
-            double3[] requests = [(1, 60, 1), (1, 60, 16)]
+            double3[] requests = [(1, 60, 1), (1, 60, 4), (1, 60, 16)]
         }
     }
     endTimeCode = 60
-    framesPerSecond = 30
     metersPerUnit = 1
     startTimeCode = 1
     timeCodesPerSecond = 30
@@ -92,6 +91,81 @@ def "World"
             60: (0, 708, 0),
         }
         uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def Mesh "Reverse"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        uniform token subdivisionScheme = "none"
+        float3 xformOp:rotateXYZ.timeSamples = {
+            1: (0, -0, 0),
+            2: (0, -24.199942, 0),
+            3: (0, -47.98621, 0),
+            4: (0, -71.3588, 0),
+            5: (0, -94.317726, 0),
+            6: (0, -116.86297, 0),
+            7: (0, -138.99454, 0),
+            8: (0, -160.71243, 0),
+            9: (0, -182.01666, 0),
+            10: (0, -202.90721, 0),
+            11: (0, -223.38408, 0),
+            12: (0, -243.44728, 0),
+            13: (0, -263.0968, 0),
+            14: (0, -282.33267, 0),
+            15: (0, -301.15485, 0),
+            16: (0, -319.56335, 0),
+            17: (0, -337.55817, 0),
+            18: (0, -355.1393, 0),
+            19: (0, -372.3068, 0),
+            20: (0, -389.0606, 0),
+            21: (0, -405.40076, 0),
+            22: (0, -421.3272, 0),
+            23: (0, -436.84, 0),
+            24: (0, -451.9391, 0),
+            25: (0, -466.62454, 0),
+            26: (0, -480.8963, 0),
+            27: (0, -494.7544, 0),
+            28: (0, -508.1988, 0),
+            29: (0, -521.22955, 0),
+            30: (0, -533.8466, 0),
+            31: (0, -546.05, 0),
+            32: (0, -557.8397, 0),
+            33: (0, -569.21576, 0),
+            34: (0, -580.1781, 0),
+            35: (0, -590.7268, 0),
+            36: (0, -600.8618, 0),
+            37: (0, -610.5832, 0),
+            38: (0, -619.8908, 0),
+            39: (0, -628.78485, 0),
+            40: (0, -637.26514, 0),
+            41: (0, -645.3318, 0),
+            42: (0, -652.9848, 0),
+            43: (0, -660.22406, 0),
+            44: (0, -667.0497, 0),
+            45: (0, -673.4617, 0),
+            46: (0, -679.4599, 0),
+            47: (0, -685.04456, 0),
+            48: (0, -690.21545, 0),
+            49: (0, -694.9727, 0),
+            50: (0, -699.3163, 0),
+            51: (0, -703.2462, 0),
+            52: (0, -706.76245, 0),
+            53: (0, -709.865, 0),
+            54: (0, -712.5539, 0),
+            55: (0, -714.8291, 0),
+            56: (0, -716.6906, 0),
+            57: (0, -718.1385, 0),
+            58: (0, -719.17267, 0),
+            59: (0, -719.79315, 0),
+            60: (0, -720, 0),
+        }
+        double3 xformOp:translate = (1.5, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]
     }
 }
 

@@ -9,7 +9,6 @@
         }
     }
     endTimeCode = 10
-    framesPerSecond = 24
     metersPerUnit = 1
     startTimeCode = 1
     timeCodesPerSecond = 24

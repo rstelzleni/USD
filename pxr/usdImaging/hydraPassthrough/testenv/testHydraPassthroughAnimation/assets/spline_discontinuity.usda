@@ -1,0 +1,48 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Dual-valued spline knots (value jumps at a knot), on rotateZ and on light intensity, plus a held segment. Integer and subframe samples must match USD exactly, including on either side of the jump. Interpolating across a jump between sparse samples cannot reproduce it, so mid-frame checks at stride 4 are a limitation."
+            string[] expectNoTracks = []
+            string[] expectTracks = ["/World/Jumper.transform", "/World/Bulb.intensity"]
+            string knownLimitation = "Linear interpolation between sparse samples cannot represent a discontinuity between them."
+            string[] limitationChecks = ["interpolatedMidFrames@stride4"]
+            double3[] requests = [(1, 24, 1), (11, 13, 0.25), (7, 9, 0.25), (1, 24, 4)]
+        }
+    }
+    endTimeCode = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def Mesh "Jumper"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        uniform token subdivisionScheme = "none"
+        float xformOp:rotateZ.spline = {
+            1: 0; pre (0, 0); post linear,
+            12: 90 & 180; post linear,
+            24: 200; post linear,
+        }
+        uniform token[] xformOpOrder = ["xformOp:rotateZ"]
+    }
+
+    def SphereLight "Bulb"
+    {
+        float inputs:intensity.spline = {
+            1: 10; pre (0, 0); post linear,
+            8: 20 & 5; post held,
+            16: 50; post linear,
+        }
+    }
+}
+
