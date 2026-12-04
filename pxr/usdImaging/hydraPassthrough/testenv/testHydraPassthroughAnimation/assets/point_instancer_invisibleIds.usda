@@ -1,0 +1,53 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Animated invisibleIds: the number of drawn instances changes per frame, so instanceTransforms/instanceIndices change length. Open design question (see plan). If unsupported, the implementation must detect it, warn, and this case becomes a documented limitation."
+            string[] expectNoTracks = []
+            string[] expectTracks = ["/World/PI/Protos/Quad.instanceTransforms", "/World/PI/Protos/Quad.instanceIndices"]
+            double3[] requests = [(1, 12, 1)]
+        }
+    }
+    endTimeCode = 12
+    framesPerSecond = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def PointInstancer "PI"
+    {
+        int64[] invisibleIds.timeSamples = {
+            1: [0],
+            2: [0, 1],
+            3: [0, 1, 2],
+            4: [0, 1, 2, 3],
+            5: [0, 1, 2, 3, 4],
+            6: [],
+            7: [0],
+            8: [0, 1],
+            9: [0, 1, 2],
+            10: [0, 1, 2, 3],
+            11: [0, 1, 2, 3, 4],
+            12: [],
+        }
+        point3f[] positions = [(0, 0, 0), (2, 0, 0), (4, 0, 0), (6, 0, 0), (8, 0, 0), (10, 0, 0)]
+        int[] protoIndices = [0, 0, 0, 0, 0, 0]
+        rel prototypes = </World/PI/Protos/Quad>
+
+        def "Protos"
+        {
+            def Mesh "Quad"
+            {
+                int[] faceVertexCounts = [4]
+                int[] faceVertexIndices = [0, 1, 2, 3]
+                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+                uniform token subdivisionScheme = "none"
+            }
+        }
+    }
+}
+

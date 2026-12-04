@@ -1,0 +1,38 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Topology changes at frame 10. Unsupported in v1: the implementation warns once, holds first-frame topology, and emits no track that would change vertex count."
+            string[] expectNoTracks = ["/World/Morph.points"]
+            string[] expectTracks = []
+            double3[] requests = [(1, 20, 1)]
+        }
+    }
+    endTimeCode = 20
+    framesPerSecond = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def Mesh "Morph"
+    {
+        int[] faceVertexCounts.timeSamples = {
+            1: [4],
+            10: [4, 3],
+        }
+        int[] faceVertexIndices.timeSamples = {
+            1: [0, 1, 2, 3],
+            10: [0, 1, 2, 3, 1, 4, 2],
+        }
+        point3f[] points.timeSamples = {
+            1: [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)],
+            10: [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 0, 0)],
+        }
+        uniform token subdivisionScheme = "none"
+    }
+}
+

@@ -1,0 +1,87 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Minimal two-joint UsdSkel arm with blended weights. In stages 0-2 skinning runs on the CPU, so this is vertex animation: points tracks, welding excluded. Committed stand-in for the Pixar assets."
+            string[] expectNoTracks = []
+            string[] expectTracks = ["/World/Arm/Geom.points"]
+            double3[] requests = [(1, 24, 1), (1, 24, 6)]
+        }
+    }
+    endTimeCode = 24
+    framesPerSecond = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def SkelRoot "Arm"
+    {
+        def Skeleton "Skel" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            uniform matrix4d[] bindTransforms = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1) )]
+            uniform token[] joints = ["root", "root/elbow"]
+            uniform matrix4d[] restTransforms = [( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) ), ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 1, 0, 1) )]
+            rel skel:animationSource = </World/Arm/Skel/Anim>
+
+            def SkelAnimation "Anim"
+            {
+                uniform token[] joints = ["root", "root/elbow"]
+                quatf[] rotations.timeSamples = {
+                    1: [(1, 0, 0, 0), (1, 0, 0, 0)],
+                    2: [(1, 0, 0, 0), (0.999417, 0, 0, 0.03414111)],
+                    3: [(1, 0, 0, 0), (0.99766874, 0, 0, 0.068242416)],
+                    4: [(1, 0, 0, 0), (0.9947573, 0, 0, 0.10226415)],
+                    5: [(1, 0, 0, 0), (0.99068594, 0, 0, 0.13616665)],
+                    6: [(1, 0, 0, 0), (0.9854595, 0, 0, 0.16991039)],
+                    7: [(1, 0, 0, 0), (0.9790841, 0, 0, 0.20345601)],
+                    8: [(1, 0, 0, 0), (0.9715671, 0, 0, 0.23676442)],
+                    9: [(1, 0, 0, 0), (0.96291727, 0, 0, 0.26979676)],
+                    10: [(1, 0, 0, 0), (0.9531448, 0, 0, 0.30251455)],
+                    11: [(1, 0, 0, 0), (0.9422609, 0, 0, 0.3348796)],
+                    12: [(1, 0, 0, 0), (0.9302784, 0, 0, 0.36685422)],
+                    13: [(1, 0, 0, 0), (0.9172113, 0, 0, 0.39840108)],
+                    14: [(1, 0, 0, 0), (0.90307474, 0, 0, 0.42948344)],
+                    15: [(1, 0, 0, 0), (0.8878852, 0, 0, 0.46006504)],
+                    16: [(1, 0, 0, 0), (0.8716605, 0, 0, 0.49011022)],
+                    17: [(1, 0, 0, 0), (0.8544194, 0, 0, 0.51958394)],
+                    18: [(1, 0, 0, 0), (0.8361821, 0, 0, 0.5484519)],
+                    19: [(1, 0, 0, 0), (0.8169699, 0, 0, 0.5766803)],
+                    20: [(1, 0, 0, 0), (0.7968051, 0, 0, 0.60423636)],
+                    21: [(1, 0, 0, 0), (0.7757113, 0, 0, 0.63108796)],
+                    22: [(1, 0, 0, 0), (0.753713, 0, 0, 0.6572037)],
+                    23: [(1, 0, 0, 0), (0.730836, 0, 0, 0.6825532)],
+                    24: [(1, 0, 0, 0), (0.70710677, 0, 0, 0.70710677)],
+                }
+                half3[] scales = [(1, 1, 1), (1, 1, 1)]
+                float3[] translations = [(0, 0, 0), (0, 1, 0)]
+            }
+        }
+
+        def Mesh "Geom" (
+            prepend apiSchemas = ["SkelBindingAPI"]
+        )
+        {
+            int[] faceVertexCounts = [4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 9, 8]
+            point3f[] points = [(-0.2, 0, 0), (0.2, 0, 0), (-0.2, 0.5, 0), (0.2, 0.5, 0), (-0.2, 1, 0), (0.2, 1, 0), (-0.2, 1.5, 0), (0.2, 1.5, 0), (-0.2, 2, 0), (0.2, 2, 0)]
+            matrix4d primvars:skel:geomBindTransform = ( (1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1) )
+            int[] primvars:skel:jointIndices = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1] (
+                elementSize = 2
+                interpolation = "vertex"
+            )
+            float[] primvars:skel:jointWeights = [1, 0, 1, 0, 1, 0, 1, 0, 0.5, 0.5, 0.5, 0.5, 0, 1, 0, 1, 0, 1, 0, 1] (
+                elementSize = 2
+                interpolation = "vertex"
+            )
+            rel skel:skeleton = </World/Arm/Skel>
+            uniform token subdivisionScheme = "none"
+        }
+    }
+}
+

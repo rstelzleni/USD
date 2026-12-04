@@ -1,0 +1,74 @@
+#usda 1.0
+(
+    customLayerData = {
+        dictionary animTest = {
+            string description = "Splines on scalar attributes: bezier rotateZ, held focalLength, linear intensity with loop-repeat post-extrapolation (range runs past the last knot). A flat spline is reported time-varying by USD but equals the base, so it must produce no track."
+            string[] expectNoTracks = ["/World/Flat.transform"]
+            string[] expectTracks = ["/World/Spinner.transform", "/World/Cam.focalLength", "/World/Bulb.intensity"]
+            double3[] requests = [(1, 30, 1), (1, 30, 5), (11, 30, 1)]
+        }
+    }
+    endTimeCode = 30
+    framesPerSecond = 24
+    metersPerUnit = 1
+    startTimeCode = 1
+    timeCodesPerSecond = 24
+    upAxis = "Y"
+)
+
+def "World"
+{
+    def Mesh "Spinner"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        uniform token subdivisionScheme = "none"
+        float xformOp:rotateZ.spline = {
+            bezier,
+            1: 0; pre (0, 0); post curve (0, 0),
+            12: 180; pre (0, 0); post curve (0, 0),
+            24: 90; pre (0, 0); post curve (0, 0),
+        }
+        uniform token[] xformOpOrder = ["xformOp:rotateZ"]
+    }
+
+    def Mesh "Flat"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 2, 3, 5, 4, 4, 5, 7, 6, 6, 7, 1, 0, 1, 7, 5, 3, 6, 0, 2, 4]
+        point3f[] points = [(-0.5, -0.5, 0.5), (0.5, -0.5, 0.5), (-0.5, 0.5, 0.5), (0.5, 0.5, 0.5), (-0.5, 0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "faceVarying"
+        )
+        uniform token subdivisionScheme = "none"
+        float xformOp:rotateZ:flat.spline = {
+            1: 30; pre (0, 0); post held,
+            24: 30; post held,
+        }
+        uniform token[] xformOpOrder = ["xformOp:rotateZ:flat"]
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength.spline = {
+            1: 35; pre (0, 0); post held,
+            10: 50; post held,
+            20: 50; post held,
+        }
+    }
+
+    def SphereLight "Bulb"
+    {
+        float inputs:intensity.spline = {
+            post: loop repeat,
+            1: 0; pre (0, 0); post linear,
+            5: 100; post linear,
+            10: 0; post linear,
+        }
+    }
+}
+

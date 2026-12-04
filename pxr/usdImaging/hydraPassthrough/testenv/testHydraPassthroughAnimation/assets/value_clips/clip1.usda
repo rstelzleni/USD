@@ -1,0 +1,19 @@
+#usda 1.0
+
+def Xform "Model"
+{
+    double3 xformOp:translate.timeSamples = {
+        1: (11, 0, 0),
+        2: (12, 0, 0),
+        3: (13, 0, 0),
+        4: (14, 0, 0),
+        5: (15, 0, 0),
+        6: (16, 0, 0),
+        7: (17, 0, 0),
+        8: (18, 0, 0),
+        9: (19, 0, 0),
+        10: (20, 0, 0),
+    }
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}
+
