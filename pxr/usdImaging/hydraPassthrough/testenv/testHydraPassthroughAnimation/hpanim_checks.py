@@ -738,20 +738,29 @@ class Harness:
                     d = 'request %s' % (req,)
                     self.results.add('I8', asset.name, not mode_msgs,
                                      mode_msgs, d)
-                    # Report-only: error of the interpolated result against
-                    # USD truth at the in-between times.
-                    if req[2] > 1:
-                        msgs = []
-                        base, _, _, _ = self.r.anim(asset, req)
+                    # Informational: how much precision the sampled tracks
+                    # lose against USD at the in-between times (e.g. spline
+                    # curvature, jumps, dual-valued knots). Never gating.
+                    worst = {}
+                    for tr in tracks:
                         for t in mids:
-                            exp = self.r.frame(asset, t)
-                            got = apply_tracks(base, tracks, t)
-                            m, _ = compare_snapshots(exp, got, base)
-                            if m:
-                                msgs.append('t=%g: %s' % (t, m[0]))
-                        tag = 'interpolatedMidFrames@stride%g' % req[2]
-                        self.results.add('I8report', asset.name, not msgs,
-                                         msgs, d + ' vs USD', tag=tag)
+                            exp = self.r.frame(asset, t).objects.get(
+                                tr.oid, {}).get(tr.prop)
+                            if exp is None:
+                                continue
+                            got = evaluate(tr.frames, tr.values,
+                                           tr.interpolation, t)
+                            err = max_abs_diff(exp, got)
+                            if err > worst.get((tr.oid, tr.prop), (0.0,))[0]:
+                                worst[(tr.oid, tr.prop)] = (err, t)
+                    lines = ['%s.%s max |err| %.4g at t=%g' % (
+                        oid, prop, e, t) for (oid, prop), (e, t) in
+                        sorted(worst.items(), key=lambda kv: -kv[1][0])
+                        if e > 1e-6]
+                    self.results.raw('I8report', asset.name, 'INFO',
+                                     ['%s: %s' % (d, '; '.join(lines[:3])
+                                                  if lines else
+                                                  'no loss above 1e-6')])
             self._run('I8', asset.name, run)
 
     # -- I10 ----------------------------------------------------------------
@@ -788,10 +797,11 @@ class Harness:
         self.check_I2_frames()
         if self.stage_num >= 1:
             self.check_tracks()
+        if self.stage_num >= 1:
+            self.check_I8()  # I8 required at stage 2; I8report always info
         if self.stage_num >= 2:
             self.check_I4()
             self.check_I6()
-            self.check_I8()
         self.report_I10()
         return self.report()
 
@@ -847,6 +857,23 @@ class Harness:
             failed = True
         out.write('\nRESULT: %s\n' % ('FAIL' if failed else 'PASS'))
         return 1 if failed else 0
+
+
+def max_abs_diff(a, b):
+    """Largest absolute element difference (inf on shape mismatch)."""
+    from pxr import Gf
+    if isinstance(a, Gf.Matrix4d) and isinstance(b, Gf.Matrix4d):
+        return max(abs(a[r][c] - b[r][c]) for r in range(4) for c in range(4))
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return float('inf')
+        return max([max_abs_diff(x, y) for x, y in zip(a, b)] or [0.0])
+    if isinstance(a, bool) or isinstance(b, bool):
+        return 0.0 if a == b else 1.0
+    try:
+        return abs(float(a) - float(b))
+    except (TypeError, ValueError):
+        return 0.0 if a == b else float('inf')
 
 
 def _warned(text, oid):

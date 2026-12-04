@@ -1,6 +1,6 @@
 # Animation test harness (stages 0-2)
 
-Status: implemented, awaiting user review before freezing (2026-12-04).
+Status: frozen 2026-12-04 after user review.
 Once frozen, everything marked **frozen** below is locked:
 implementation agents may read it but not change it. Changes to frozen
 files go through the user (see "If the harness is wrong").
@@ -80,7 +80,7 @@ Report-only checks never fail it.
 | I6 | | | required | determinism, mapping hashes, weld exclusion |
 | I7 | required | required | required | canonical time; baseline |
 | I8 | | | required | interpolation mode consistency |
-| I8report | report | report | report | interpolation error vs USD |
+| I8report | | info | info | precision loss vs USD |
 | I9 | | required | required | topology changes are warned |
 | I10 | report | report | report | timings |
 
@@ -306,13 +306,15 @@ is `step` for visibility, instance indices, booleans and strings, and
 `linear` (TRS for matrices) otherwise. This catches wrong interpolation
 modes, wrong sample values, and matrices not interpolated as TRS.
 
-**I8report — Interpolation error vs USD (report only).** For stride > 1
-requests, the track-applied snapshot at each in-between time vs
-`render_frame` at that time. This is the error a client sees from
-sparse sampling; it depends on how curved the animation is, not on the
-implementation. Declared limitations tag it:
-`rotation_past_360` (`interpolatedMidFrames@stride16`) and
-`spline_discontinuity` (`interpolatedMidFrames@stride4`).
+**I8report — Precision loss (informational, never gating).** For every
+request, the largest absolute difference between each track evaluated
+at the in-between times and `render_frame` at those times. This is the
+precision the time-sampled tracks lose against USD (spline curvature,
+jumps between frames, dual-valued knots, eased motion). It depends on
+the data, not the implementation, so nothing fails on it; it answers
+"how much do clients lose" at the end of the work. The
+`limitationChecks` tags in `rotation_past_360` and
+`spline_discontinuity` predate this decision and are unused.
 
 **I9 — Topology changes are warned.** Every object skipped by I1 for a
 topology change must be named in a warning containing "topology"
@@ -366,8 +368,10 @@ user moves the asset to a documented limitation. Agents may not.
 
 1. Object ids: USD paths as described in "Object ids".
 2. `debug_counts` (I0) may use a debug-only C++ accessor.
-3. I8: see "Decision needed" below. Originally: 1e-3 relative vs USD at
-   skipped frames and .25/.5/.75 subframes, stride ≤ 4.
+3. I8 split: required I8 checks interpolation against ideal
+   interpolation of exact samples; the difference from USD is reported
+   by I8report only. Linear vs spline differences are known and not
+   tested.
 4. I10 is report-only. Revisit if performance turns out fragile.
 5. Redundant skel coverage (`skel_simple` alongside HumanFemale) is
    wanted; more cases may be added as they come up.
@@ -378,15 +382,3 @@ Storm is not a usable reference (its values can't be extracted, which
 is why hydraPassthrough exists). Matching the USD API oracle (I2) is
 the accepted definition of correct.
 
-## Decision needed before freezing
-
-**I8 tolerance vs USD.** Comparing interpolated in-between values with
-USD at 1e-3 measures sampling error, not implementation correctness.
-Linear interpolation over 4 frames of an eased or curved animation is
-off by much more than 1e-3 even when the implementation is perfect
-(e.g. `rotation_past_360`'s eased reverse rotation: ~0.8 degrees at
-stride 4). So I8 is split:
-- I8 (required): the implementation's interpolation equals ideal
-  interpolation of exact samples. This is the part that can be wrong.
-- I8report (report only): the error vs USD, per request.
-Proposed; needs user sign-off.
