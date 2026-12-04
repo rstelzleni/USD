@@ -96,6 +96,7 @@ pxr_test_scripts(
     testenv/testHydraPassthroughMaterialData.py
     testenv/testHydraPassthroughSkinning.py
     testenv/testHydraPassthroughSubdivision.py
+    testenv/testHydraPassthroughAnimation.py
 )
 
 pxr_register_test(testHydraPassthroughCameraData
@@ -157,3 +158,14 @@ pxr_register_test(testHydraPassthroughLightData
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughLightData"
     EXPECTED_RETURN_CODE 0
 )
+
+# Animation test harness (docs/animation-plan.md stages 0-2). One test per
+# stage gate; see testenv/testHydraPassthroughAnimation/HARNESS.md.
+foreach(stage 0 1 2)
+    pxr_register_test(testHydraPassthroughAnimation_stage${stage}
+        PYTHON
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughAnimation --stage ${stage}"
+        TESTENV testenv/testHydraPassthroughAnimation
+        EXPECTED_RETURN_CODE 0
+    )
+endforeach()

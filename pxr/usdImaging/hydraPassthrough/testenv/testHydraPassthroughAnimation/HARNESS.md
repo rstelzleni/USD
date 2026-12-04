@@ -1,264 +1,327 @@
 # Animation test harness (stages 0-2)
 
-Status: draft for review (revised 2026-12-04 after first review). Once approved, everything marked
-**frozen** below is locked: implementation agents may read it but not
-change it. Changes to frozen files go through the user.
+Status: implemented, awaiting user review before freezing (2026-12-04).
+Once frozen, everything marked **frozen** below is locked:
+implementation agents may read it but not change it. Changes to frozen
+files go through the user (see "If the harness is wrong").
 
 This harness checks the implementation of stages 0-2 of
 `docs/animation-plan.md` (usd-graphql-foundation repo). It is
 deliberately independent of the implementation's internal design: it
-talks to the implementation through a small adapter, and takes its
-expected values from USD APIs or from a single-frame render that takes
-a different code path from the one under test.
+reads render data through the existing (pre-animation) Python API, talks
+to new functionality through a small adapter, and takes its expected
+values from USD APIs or from a single-frame render that takes a
+different code path from the one under test.
 
 ## Layout
 
+    testenv/testHydraPassthroughAnimation.py     ctest entry point   frozen
     testenv/testHydraPassthroughAnimation/
-      HARNESS.md                 this file                         frozen
-      genAnimationAssets.py      asset generator                   frozen
-      assets/                    generated assets (committed)      frozen
-      baseline/                  pre-change base-render digests    frozen
-      oracle.py                  expected values from USD APIs     frozen
-      checks.py                  the checks below                  frozen
-      adapter.py                 implementation-facing adapter     editable
-    testenv/testHydraPassthroughAnimation.py   ctest entry point   frozen
+      HARNESS.md               this file                             frozen
+      genAnimationAssets.py    asset generator                       frozen
+      assets/                  generated assets (committed)          frozen
+      baseline/                pre-change base renders (6db79e320)   frozen
+      hpanim_snapshot.py       render data -> comparable snapshots,
+                               object ids, tolerances, interpolation frozen
+      hpanim_oracle.py         expected values from USD APIs only    frozen
+      hpanim_checks.py         the checks, stage requirements, runner frozen
+      hpanim_selftest.py       H0: the harness checks itself          frozen
+      hpanim_baseline.py       baseline capture tool                 frozen
+      hpanim_adapter.py        implementation-facing adapter         EDITABLE
 
-`adapter.py` is the only file implementation agents edit. It is small
-and every change to it is called out in the stage PR. Any change to it
-that alters a comparison (rather than how data is obtained) is a frozen
+`hpanim_adapter.py` is the only file implementation agents edit. Every
+change to it is called out in the stage PR. It may change *how data is
+obtained*, never what is compared: no filtering, rounding, reordering or
+fixing up of values. A change that alters a comparison is a frozen
 change in disguise and is not allowed.
 
-Frozen files are enforced with Claude Code permission deny rules on
-`Edit`/`Write` for these paths in the experiment tree, plus a checksum
-file the orchestrator verifies before each stage gate.
+Enforcement:
+- Claude Code permission deny rules on `Edit` for the frozen paths, in
+  `~/Projects/usd-web/anim-experiment/.claude/settings.json`. These apply
+  to sessions started in `~/Projects/usd-web/anim-experiment`, and only
+  stop the Edit/Write tools, not shell commands.
+- `foundation/docs/animation-experiment/check-frozen.sh` verifies a
+  sha256 manifest of the frozen files (and that no files were added). The
+  orchestrator runs it before every stage gate; a mismatch stops the
+  stage. The manifest is written once, at freeze, after user sign-off.
+
+### If the harness is wrong
+
+The checks have only been exercised against today's render data (H0
+plus I7 baseline); the track checks (I1, I3-I9) first meet real data in
+stage 1. If an agent believes a frozen check is wrong, it stops, writes
+the evidence up in the decisions log, and waits. Only the user changes a
+frozen file and re-records the manifest.
+
+## Running
+
+    # one stage gate, through ctest (assets are copied into the run dir)
+    ctest --output-on-failure -R testHydraPassthroughAnimation_stage0
+
+    # directly, from anywhere
+    python testenv/testHydraPassthroughAnimation.py --stage 0 \
+        --dir testenv/testHydraPassthroughAnimation [--only a,b]
+
+A required check with any FAIL, ERROR or NOTIMPL result fails the run.
+Report-only checks never fail it.
+
+## Stage requirements
+
+| Check | Stage 0 | Stage 1 | Stage 2 | What it covers |
+|---|---|---|---|---|
+| H0 | required | required | required | harness self-test |
+| I0 | required | required | required | repeated-render hygiene; stage survives render |
+| I1 | | required | required | tracks applied to base == full render |
+| I2 | required | required | required | USD API oracle (full renders; tracks from stage 1) |
+| I3a | | required | required | expected tracks present; static has none |
+| I3b | | | required | forbidden tracks absent |
+| I4 | | | required | endpoints; range tiling |
+| I5 | | | required | no constant-equal-to-base tracks |
+| I6 | | | required | determinism, mapping hashes, weld exclusion |
+| I7 | required | required | required | canonical time; baseline |
+| I8 | | | required | interpolation mode consistency |
+| I8report | report | report | report | interpolation error vs USD |
+| I9 | | required | required | topology changes are warned |
+| I10 | report | report | report | timings |
+
+Extraction mode used for comparisons: welded at stages 0 and 2,
+deindexed at stage 1 (the corner-to-vertex mapping for animated vertex
+data is stage 2 work; deindexed order is stable at any time). I7 always
+uses welded.
 
 ## External assets
 
-Not committed (licence). Used when present, skipped with a visible
+Not committed (licence). Used when present, with a visible
 "SKIPPED (env var not set)" line otherwise:
 
 - `HDPT_ANIM_PIXAR_SKEL_DIR` → the `UsdSkelExamples` directory.
   Uses `HumanFemale/HumanFemale.walk.usd` and
   `HumanFemale/HumanFemale.keepAlive.usd`.
 - `HDPT_ANIM_EXTRA_ASSETS` → optional colon-separated list of extra
-  `.usd*` files, run through the generic checks only (I1,
-  I3-completeness, I4, I6). Empty by default; a hook for trying
-  real-world assets as they come up. (`example.usda` was dropped: its
-  coverage is now in `rotation_past_360`.)
+  `.usd*` files. Empty by default; a hook for trying real-world assets.
 
-External assets get the generic checks with their own authored range,
-requested at stride 1, at stride 4, and as two halves.
+External assets are requested over their own authored range at stride
+1, at stride 4, and as two halves, and get I1, I4, I5, I6, I7
+(canonical time) and I10. Not I2 (the oracle's skinning comparison only
+covers skeletons sharing the mesh's space) and not I7 baseline.
 
 In the experiment container the Pixar examples live at
 `/data/pixar/UsdSkelExamples`.
 
 ## Adapter contract
 
-The adapter exposes the implementation in a normalized form so the
-checks do not depend on wire-format decisions (TRS vs matrices, track
-container types, property naming details inside the C++ code).
+    render_base(stage, refine_level, mode) -> RenderDataStruct
+        base render at the canonical time, new manager
+    render_frame(stage, time, refine_level, mode) -> RenderDataStruct
+        full render at one time code, new manager (stage 0)
+    render_animation(stage, start, end, stride, refine_level, mode)
+        -> (RenderDataStruct base, list[Track])
+        base render + tracks from ONE manager (stages 1-2)
+    mapping_hashes(render_data) -> {hydraId: str}
+        corner-to-vertex mapping / topology hash per mesh (stage 2)
+    debug_counts(stage, renders, refine_level) -> list[dict]
+        counters after each of `renders` renders with ONE manager, read
+        through a debug-only accessor; at least 'tasks' and 'drawItems'
 
-    adapter.render_base(stage, settings) -> Snapshot
-    adapter.render_frame(stage, time, settings) -> Snapshot
-        # stage 0: Render(stage, timeCode), full sync at that time
-    adapter.render_animation(stage, start, end, stride, settings)
-        -> (Snapshot base, list[Track])
-        # stage 1-2: base render + tracks from one manager
-    adapter.mapping_hash(snapshot, objectId) -> str
-        # stage 2: corner-to-vertex mapping / topology hash
+    mode: 'welded' | 'deindexed' (which Extract*RenderDataCopy)
+    Track(hydraId, property, frames, values, interpolation)
+      hydraId        the object's Hydra id as in render data
+      property       harness property name (below)
+      frames         sorted time codes; values: one per frame
+      interpolation  'step' | 'linear'
 
-    Snapshot: objectId -> {property -> value}
-      objectId   a USD path for the object; see "Object ids" below
-      property   track property names from the plan: transform,
-                 visibility, points, normals, instanceTransforms,
-                 instanceIndices, primvars:<name>, focalLength, ...,
-                 intensity, color, params:<input>
-      value      plain Python: matrices as Gf.Matrix4d, arrays as lists
-                 of tuples, in the *extracted* (welded/deindexed) vertex
-                 order the client would receive
+Render data is returned as the existing `RenderDataStruct`; the frozen
+snapshot code reads it, so the adapter never normalizes base data.
+Track values may be any USD/Vt/Gf value; matrix-valued properties must
+be `Gf.Matrix4d` (the adapter recomposes if the wire format is TRS).
+Unsupported functions raise `NotImplementedError` (reported NOTIMPL).
 
-    Track: objectId, property, frames (list[float]),
-           values (list, one per frame, same value form as Snapshot),
-           interpolation ('step' | 'linear')
+### Properties
+
+- mesh: `transform`, `visibility`, `points`, `normals` (authored
+  `normals` or computed `smoothNormals`; unrefined meshes without
+  authored normals carry none, the client computes them),
+  `primvars:<name>`, `instanceTransforms`, `instanceIndices`
+- camera: `transform`, `projection`, `focalLength`,
+  `horizontalAperture`, `verticalAperture`, `*ApertureOffset`,
+  `clippingRange`, `fStop`, `focusDistance` (Hydra units: focal length
+  and apertures are tenths of a scene unit)
+- light: `transform`, `visibility`, `intensity`, `exposure`, `color`,
+  and the other scalar LightData fields
+- material: `params:<name>` (each material param's value)
 
 ### Object ids
 
 Hydra ids are not usable as ids: for instanced meshes they contain
 generated components (`ForInstancer<hash>`, `UsdNiPropagatedPrototypes/
-.../__Prototype_1/UsdNiInstancer/UsdNiPrototype/...`). The adapter maps
-each object to a USD path:
+.../__Prototype_1/UsdNiInstancer/UsdNiPrototype/...`). The frozen
+snapshot code maps each object to a USD path:
 
 - Non-instanced objects: the authored prim path.
 - Point-instancer prototype meshes: the authored path of the mesh under
   the instancer's prototype (e.g. `/World/PI/Protos/Wobbler/Plate`),
-  i.e. the Hydra id with the generated components removed. One object
-  per prototype mesh; its instances are identified by
-  `instanceIndices` (authored point indices).
-- Meshes drawn through native instancing (including native instances
-  nested inside point-instancer prototypes): the prototype-relative mesh
-  path. Each drawn instance is then identified by its instance origin
-  path (from the render data's instancer table), giving instance-proxy
-  paths such as `/World/Widget0/Spin/Blade`.
+  i.e. the Hydra id with the generated components removed. Its drawn
+  instances are keyed by `instanceIndices` (authored point indices).
+- Meshes drawn through native instancing: the instance-proxy path
+  through the instance with the lowest index (e.g.
+  `/World/Widget0/Spin/Blade`). Drawn instances are keyed by their own
+  instance-proxy paths, from the render data's instancer origin table.
+- Native instances nested inside point-instancer prototypes: as above
+  (`/World/PI/Protos/FanHolder/Fan/Spin/Blade`); drawn instances are
+  compared as a multiset (Hydra reports only the innermost index).
 
-The frozen checks verify that the mapping is one-to-one and that every
-objectId (and every instance-proxy path derived from it) names a prim
-that exists on the stage. That way a wrong mapping fails loudly instead
-of silently pairing the wrong objects.
+Track hydraIds are mapped the same way, through the base render's
+instancer table. The mapping must be one-to-one (a collision is an
+error), and the oracle fails any id that doesn't name a prim on the
+stage.
 
 ### Instanced meshes
 
 For any mesh with an `instancerId`, the checks compare **drawn-instance
-world matrices**, computed in `checks.py` with the MeshData contract
+world matrices**, computed with the MeshData contract
 (`world_i = transform * instanceTransforms[i]`, Gf row-vector
-convention), keyed by:
-
-- point instancers: (objectId, instance index);
-- native instancing: instance-proxy path;
-- nested instancing where a drawn instance can't be keyed by either:
-  the multiset of world matrices per objectId (order-insensitive, as
-  the existing instancing tests do).
-
-Which property carries the animation (`transform` on the prototype
-mesh, `instanceTransforms`, or both) is an implementation choice and
-is not checked; only the resulting drawn-instance matrices are. The
-`instanceTransforms` and `instanceIndices` tracks are still subject to
-I3 (minimality) and I5 (dedupe).
+convention). Which property carries the animation (`transform` on the
+prototype mesh, `instanceTransforms`, or both) is an implementation
+choice and is not checked directly. The `instanceTransforms` and
+`instanceIndices` tracks are still subject to I3 and I5.
 
 ### Interpolation
 
-Matrix-valued tracks are handed to the checks as `Gf.Matrix4d` per
-frame regardless of the wire encoding. If the wire format is TRS, the
-adapter recomposes. The harness supplies its own reference
-interpolator (`checks.interpolate`): step, linear for vectors and
-scalars, and TRS (lerp translation/scale, slerp rotation) for matrices.
+The harness interpolator (`hpanim_snapshot.evaluate`): values are held
+before the first and after the last sample; `step` holds the previous
+sample; `linear` lerps scalars, vectors and arrays per element, and
+interpolates matrices as TRS (lerp translation and scale, slerp
+rotation, shortest path). Arrays of different lengths are held, not
+interpolated.
 
 ## Tolerances
 
 - Matrices: 1e-4 absolute per element (as existing tests).
 - Float vectors/scalars: 1e-5 relative, 1e-6 absolute floor.
-- Integer arrays, booleans, tokens: exact.
-- Interpolated mid-frame checks (I8): 1e-3 relative on positions.
+- Integer arrays, booleans, strings: exact.
+- Oracle comparisons of displayColor and points: as sets (every expected
+  value has a close rendered value and vice versa), 1e-4 relative,
+  because welding and deindexing duplicate and reorder vertices.
 
 ## Checks
 
-Each check is named; `knownLimitation` assets can list check names in
-`limitationChecks` to have them reported as XFAIL instead of failing.
-An unexpected pass of a listed limitation is reported (not failed) so
-the list can be pruned.
+Limitations: an asset can list check tags in `limitationChecks`; a
+matching failure is reported XFAIL, an unexpected pass XPASS. Neither
+fails the run.
 
-**I0 — Stage 0 hygiene.**
-- Rendering the same stage N=50 times with one manager leaves the
-  manager's task count and each mesh's draw-item count unchanged after
-  the first render. Observed through a debug accessor the adapter
-  exposes (`adapter.debug_counts(manager)`); the implementation decides
-  how to expose it.
-- After `Cleanup()`, the caller's Python stage and prims are still
-  valid (regression test for the stage-expiry bug).
+**H0 — Harness self-test.** Interpolator unit tests (held ends, step,
+linear, TRS slerp midpoint, no shrink, shortest path through 0,
+translation/scale lerp, tolerances). Mutation tests: twelve deliberate
+corruptions of real snapshots (transform, visibility, inherited and
+faceVarying displayColor, skinned points, focalLength, light intensity,
+material param, point-instance transform, dropped instance, native and
+nested instance transforms) must each be detected by both the oracle
+and the snapshot comparison.
 
-**I1 — Track application equals a full render (master check).**
-For every asset, every request, every frame f in the request:
-`apply(base, tracks, f) == render_frame(stage, f)` for every object
-and every property present in `render_frame`. `apply` evaluates each
-track at f with the harness interpolator; f is always a sample frame
-here, so interpolation mode does not matter yet. Properties without a
-track keep their base value.
+**I0 — Repeated-render hygiene.** On xform_hierarchy,
+native_instancing, skel_simple and vertex_anim:
+- `debug_counts(stage, 50)`: every render's counters equal the first's
+  (no accumulating tasks or draw items).
+- After `render_base(stage)`, the caller's stage is still valid
+  (regression test for the stage-expiry bug).
 
-This is the check most bugs will hit. `render_frame` is a fresh full
-sync at time f in a new manager, which is a different code path from
-the incremental `SetTime` loop.
+**I1 — Track application equals a full render.** For every asset,
+request and sample time t: `apply(base, tracks, t)` equals
+`render_frame(t)` for every object and property. `apply` evaluates each
+track at t with the harness interpolator; properties without a track
+keep their base value. Objects missing or extra on either side fail.
+Meshes whose topology at t differs from the base (point count or index
+count) are skipped here and handed to I9. `render_frame` is a fresh full
+sync at t in a new manager: a different code path from the incremental
+loop.
 
-**I2 — USD API oracle.**
-Independent of hydraPassthrough entirely; `oracle.py` computes:
-- transform: `UsdGeomXformCache(f).GetLocalToWorldTransform(prim)`.
-- visibility: `UsdGeomImageable.ComputeVisibility(f)`.
+**I2 — USD API oracle.** `hpanim_oracle.py` never touches
+HydraPassthrough. At every sample time of every request it checks full
+renders (stage 0 on) and the track-applied snapshots (stage 1 on):
+- mesh transform: `XformCache.GetLocalToWorldTransform`.
 - point-instanced drawn instances: `ComputeInstanceTransformsAtTime`
-  composed with the instancer's local-to-world, then with the
-  prototype mesh's transform relative to the prototype root (which may
-  itself be animated), keyed by instance index.
-- native-instanced drawn instances (I2-native): the instance proxy's
-  `GetLocalToWorldTransform(f)`, keyed by instance-proxy path.
-- nested (native inside a point-instancer prototype): per point
-  instance, the composition of the above; compared as a multiset.
-- focalLength, intensity, color, params:diffuseColor: `attr.Get(f)`
-  (evaluates splines, including dual-valued knots, and clips).
-- displayColor (constant/uniform), including inherited:
-  `PrimvarsAPI.FindPrimvarWithInheritance(name).Get(f)`.
-- skel_simple points: `UsdSkel.Cache` + `SkinningQuery.ComputeSkinnedPoints`
-  at f, compared after mapping through the base mesh's extraction
-  (order-insensitive per extracted vertex position set if no mapping
-  is exposed).
-Applied at every frame of every request, to the tracks evaluated at f
-(not to render_frame), and to the base at the canonical time.
+  (excluding the prototype xform, mask ignored), then
+  `ComputeMaskAtTime` and `protoIndices` to select this prototype's
+  visible instances, composed as mesh-relative-to-prototype-root
+  (including the root's own, possibly animated, transform) × instance ×
+  instancer local-to-world.
+- native drawn instances: the instance proxy's local-to-world.
+- nested: the point-instancer rule applied to the instance-proxy path;
+  compared as a multiset.
+- visibility: `ComputeVisibility`.
+- displayColor: `FindPrimvarWithInheritance(...).ComputeFlattened`.
+- points (unrefined meshes only): authored points, or
+  `SkinningQuery.ComputeSkinnedPoints` for skinned meshes whose
+  skeleton shares the mesh's space.
+- camera: transform; focalLength and apertures from `GetCamera` ×
+  `Gf.Camera.FOCAL_LENGTH_UNIT` / `APERTURE_UNIT`; focusDistance.
+- light: transform, intensity, color.
+- material: authored UsdPreviewSurface inputs as `params:<name>`.
+Attribute reads evaluate splines (including dual-valued knots) and
+value clips.
 
-**I3 — Minimality and completeness.**
-- Every `expectTracks` entry has a track over the full-range request.
-- No `expectNoTracks` entry has a track in any request.
-- Static asset: zero tracks in every request.
-- Completeness for external assets: any property whose I1 value
-  differs from the base at some frame has a track.
+**I3a — Expected tracks.** Every `expectTracks` entry has a track in the
+asset's first (full-range) request. The `static` asset has no tracks in
+any request.
 
-**I4 — Range composition.**
-For requests [a,b] and [c,d] that tile a larger request [a,d]
-(the generator's requests include such splits), evaluating the union
-of the two responses at every frame equals evaluating [a,d]. Each
-response includes its endpoint frames.
+**I3b — Forbidden tracks.** No `expectNoTracks` entry has a track in
+any request.
 
-**I5 — Dedupe rule.**
-- A track may be absent only if its value equals the base value at
-  every frame of the request (checked as part of I1).
-- A track that is constant within the request but differs from the
-  base is present with ≥1 sample (`constant_in_range`, request [5,10]).
-- `FlatSamples` and the flat spline produce no track.
+**I4 — Endpoints and range tiling.** Every multi-sample track starts at
+its request's start and ends at its end. For requests [a,b] and [c,d]
+with the same stride, c = b + stride, and [a,d] also requested: the
+merged tracks of the two halves, applied to the first half's base,
+equal the [a,d] tracks applied to its base at every sample of [a,d] and
+at every midpoint between samples.
 
-**I6 — Determinism.**
-- `render_base` twice (separate managers) → identical snapshots,
-  identical mapping hashes for every mesh.
-- The base returned alongside every request of an asset has identical
-  mapping hashes (range never affects the base).
-- Meshes with points/normals tracks are not welded: their extracted
-  vertex count equals the deindexed count. Meshes without vertex
-  tracks weld exactly as before (I7).
+**I5 — Dedupe.** No track whose values are all equal and equal to the
+base value (it should have been dropped). Absence of a track that
+should exist is caught by I1.
+
+**I6 — Determinism and weld exclusion.**
+- Two `render_base` calls (separate managers) give identical snapshots
+  and identical mapping hashes.
+- The base returned with every request has the same mapping hashes
+  (range never affects the base).
+- Meshes with `points` or `normals` tracks are not welded: welded and
+  deindexed base point counts are equal.
 
 **I7 — Canonical time and baseline.**
-- Base equals `render_frame(stage, startTimeCode)` when authored,
-  else `render_frame(stage, EarliestTime)`.
-- For assets whose canonical time gives the same values as the
-  pre-change behaviour (all except `canonical_late_start`), the base
-  snapshot digest equals the digest in `baseline/`, captured from
-  build `6db79e320` (pre-change `Render()` +
-  `ExtractWeldedRenderDataCopy()`) before any implementation work.
-  Also applied to the existing hydraPassthrough test scenes.
+- Base equals `render_frame(startTimeCode)` when authored, else
+  `render_frame(earliest authored time)`. (EarliestTime has no frame
+  number; the earliest authored time gives the same held values.)
+- Baseline: for assets whose canonical time gives the same values as
+  EarliestTime (all except `canonical_late_start`), the welded base
+  matches `baseline/<asset>.json`, captured from build `6db79e320`. For
+  vertex-animated meshes (time-varying points/normals/non-constant
+  primvars, or skinned) only their non-vertex properties are compared,
+  because stage 2 deliberately stops welding them.
 
-**I8 — Interpolation between samples.**
-Stride is the step between sampled time codes. Stride 4 means frames
-1, 5, 9, ...; stride 0.25 means subframes 1, 1.25, 1.5, ...
+**I8 — Interpolation mode consistency.** For every track and every
+in-between time (each skipped integer frame, and the .25/.5/.75 points
+of each sample interval, for every request): the track evaluated with
+its own interpolation equals the harness's ideal interpolation of the
+exact full-render values at the request's sample times. The ideal mode
+is `step` for visibility, instance indices, booleans and strings, and
+`linear` (TRS for matrices) otherwise. This catches wrong interpolation
+modes, wrong sample values, and matrices not interpolated as TRS.
 
-- Subframe requests (stride < 1) are sampled requests like any other,
-  so I1 and I2 apply at every subframe: they must match USD exactly,
-  including on either side of a dual-valued spline knot.
-- For stride > 1 requests, evaluate tracks with the harness
-  interpolator at the skipped integer frames and at the .25/.5/.75
-  subframes between samples, and compare with `render_frame`, with
-  1e-3 relative tolerance on positions. Expected to hold for slowly
-  varying data at stride ≤ 4.
-- Declared limitations: `rotation_past_360` at stride 16
-  (`interpolatedMidFrames@stride16`), `spline_discontinuity` at
-  stride 4 (`interpolatedMidFrames@stride4`).
-- Step-interpolated properties (visibility) must match exactly.
+**I8report — Interpolation error vs USD (report only).** For stride > 1
+requests, the track-applied snapshot at each in-between time vs
+`render_frame` at that time. This is the error a client sees from
+sparse sampling; it depends on how curved the animation is, not on the
+implementation. Declared limitations tag it:
+`rotation_past_360` (`interpolatedMidFrames@stride16`) and
+`spline_discontinuity` (`interpolatedMidFrames@stride4`).
 
-**I9 — Unsupported cases are explicit.**
-- `topology_change`: a warning is emitted (captured via
-  `Tf.Diagnostic` delegate / stderr) exactly once per mesh, first-frame
-  topology is held, and no points track changes length.
-- `point_instancer_invisibleIds`: either I1/I2 pass (supported), or
-  the implementation emits a warning and the asset is moved to a
-  documented limitation by the user. Agents may not make that move.
+**I9 — Topology changes are warned.** Every object skipped by I1 for a
+topology change must be named in a warning containing "topology"
+(captured from stderr during `render_animation`), at most once per
+render. `topology_change` must trigger this.
 
-**I10 — Performance guard (report only).**
-Wall time and peak RSS per asset for base, full-range animation and
-N separate `render_frame` calls. Reported, not failed. Records the
-incremental-loop speedup the plan relies on, and the cost of the
-HumanFemale walk.
+**I10 — Timings (report only).** Base, per-request animation, and
+total full-render time per asset. Records the incremental-loop speedup
+and the cost of the HumanFemale assets.
 
 ## Asset cases
 
@@ -270,10 +333,10 @@ render settings, limitations).
 |---|---|
 | static | zero tracks; baseline identity |
 | canonical_default_and_samples | default + samples; samples win at startTimeCode |
-| canonical_late_start | startTimeCode after first sample |
+| canonical_late_start | startTimeCode after first sample (preroll) |
 | canonical_no_start | no range authored → EarliestTime |
 | xform_hierarchy | inherited animation; static sibling gets nothing |
-| rotation_past_360 | past-360 and eased reverse to -720 (replaces example.usda); TRS limitation at stride 16 |
+| rotation_past_360 | past-360 and eased reverse to -720 (replaces example.usda) |
 | sparse_samples | sparse/fractional samples, out-of-range and subframe requests |
 | constant_in_range | dedupe rule both ways |
 | visibility | mesh and inherited visibility, step |
@@ -286,8 +349,8 @@ render settings, limitations).
 | point_instancer_invisibleIds | varying instance count (open question) |
 | point_instancer_nested | animation inside a PI prototype; animated native instance nested in a PI prototype |
 | native_instancing | prototype-internal + per-instance animation |
-| vertex_anim | points/normals tracks; welding exclusion |
-| subdiv_vertex_anim | refined points per frame (refineLevel 1) |
+| vertex_anim | points tracks; welding exclusion |
+| subdiv_vertex_anim | refined points and normals per frame (refineLevel 1) |
 | topology_change | warn + hold |
 | splines | bezier/held/linear+loop; flat spline dedupes |
 | spline_discontinuity | dual-valued knots; subframes either side of the jump |
@@ -295,14 +358,16 @@ render settings, limitations).
 | skel_simple | CPU-skinned points (committed skel stand-in) |
 | HumanFemale walk / keepAlive (external) | real-world skel at scale |
 
+`point_instancer_invisibleIds`: if the implementation can't support a
+varying instance count, it must warn; the checks keep failing until the
+user moves the asset to a documented limitation. Agents may not.
+
 ## Decisions (answered 2026-12-04)
 
-1. Object ids: USD paths as described in "Object ids" (authored path,
-   prototype-relative path for instancers, instance-proxy paths for
-   drawn native instances).
-2. `debug_counts` (I0) may add a debug-only accessor to the C++ API.
-3. I8: 1e-3 relative tolerance; checked at skipped frames and at
-   .25/.5/.75 between samples; expected to hold at stride ≤ 4.
+1. Object ids: USD paths as described in "Object ids".
+2. `debug_counts` (I0) may use a debug-only C++ accessor.
+3. I8: see "Decision needed" below. Originally: 1e-3 relative vs USD at
+   skipped frames and .25/.5/.75 subframes, stride ≤ 4.
 4. I10 is report-only. Revisit if performance turns out fragile.
 5. Redundant skel coverage (`skel_simple` alongside HumanFemale) is
    wanted; more cases may be added as they come up.
@@ -312,3 +377,16 @@ render settings, limitations).
 Storm is not a usable reference (its values can't be extracted, which
 is why hydraPassthrough exists). Matching the USD API oracle (I2) is
 the accepted definition of correct.
+
+## Decision needed before freezing
+
+**I8 tolerance vs USD.** Comparing interpolated in-between values with
+USD at 1e-3 measures sampling error, not implementation correctness.
+Linear interpolation over 4 frames of an eased or curved animation is
+off by much more than 1e-3 even when the implementation is perfect
+(e.g. `rotation_past_360`'s eased reverse rotation: ~0.8 degrees at
+stride 4). So I8 is split:
+- I8 (required): the implementation's interpolation equals ideal
+  interpolation of exact samples. This is the part that can be wrong.
+- I8report (report only): the error vs USD, per request.
+Proposed; needs user sign-off.

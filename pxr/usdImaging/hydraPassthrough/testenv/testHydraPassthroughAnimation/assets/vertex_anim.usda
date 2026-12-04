@@ -2,9 +2,9 @@
 (
     customLayerData = {
         dictionary animTest = {
-            string description = "Animated points, no authored normals (normals recomputed per frame), faceVarying st. The animated mesh is excluded from welding; the static mesh still welds."
+            string description = "Animated points, no authored normals, faceVarying st. Unrefined meshes without authored normals carry no normals (the client computes them), so only points animate. The animated mesh is excluded from welding; the static mesh still welds."
             string[] expectNoTracks = ["/World/Static.points", "/World/Static.normals"]
-            string[] expectTracks = ["/World/Wobble.points", "/World/Wobble.normals"]
+            string[] expectTracks = ["/World/Wobble.points"]
             double3[] requests = [(1, 12, 1), (1, 6, 1), (7, 12, 1)]
         }
     }

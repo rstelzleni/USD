@@ -470,11 +470,12 @@ def case_vertex_anim(out):
     static = cube(s, '/World/Static')
     static.AddTranslateOp().Set(Gf.Vec3d(3, 0, 0))
     describe(s,
-        'Animated points, no authored normals (normals recomputed per '
-        'frame), faceVarying st. The animated mesh is excluded from welding; '
-        'the static mesh still welds.',
+        'Animated points, no authored normals, faceVarying st. Unrefined '
+        'meshes without authored normals carry no normals (the client '
+        'computes them), so only points animate. The animated mesh is '
+        'excluded from welding; the static mesh still welds.',
         requests=[(1, 12, 1), (1, 6, 1), (7, 12, 1)],
-        expect_tracks=mesh_tracks('/World/Wobble', 'points', 'normals'),
+        expect_tracks=mesh_tracks('/World/Wobble', 'points'),
         expect_no_tracks=mesh_tracks('/World/Static', 'points', 'normals'))
     save(s)
 
