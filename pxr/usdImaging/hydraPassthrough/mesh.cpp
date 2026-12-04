@@ -60,7 +60,12 @@ void HydraPassthroughMesh::_InitRepr(TfToken const &reprToken, HdDirtyBits *dirt
     bool isNew = it == _reprs.end();
 
     if (isNew) {
-        _reprs.emplace_back(reprToken, std::make_shared<HdRepr>());
+        // One draw item per repr, created with the repr. Creating it in
+        // Sync() added another draw item on every sync, so repeated renders
+        // accumulated them.
+        HdReprSharedPtr repr = std::make_shared<HdRepr>();
+        repr->AddDrawItem(std::make_unique<HdDrawItem>(&_sharedData));
+        _reprs.emplace_back(reprToken, repr);
         *dirtyBits |= HdChangeTracker::DirtyRepr;
     }
 }
@@ -84,10 +89,6 @@ void HydraPassthroughMesh::Sync(HdSceneDelegate *sceneDelegate,
             GetId().GetText());
         return;
     }
-    HdRepr::DrawItemUniquePtr drawItem =
-        std::make_unique<HdDrawItem>(&_sharedData);
-    repr->AddDrawItem(std::move(drawItem));
-
     auto rp = dynamic_cast<HydraPassthroughRenderParam*>(renderParam);
     if (!rp) {
         TF_CODING_ERROR("HydraPassthroughMesh::Sync: "

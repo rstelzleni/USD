@@ -11,6 +11,10 @@
 
 #include "pxr/usd/sdf/path.h"
 #include "pxr/usd/usd/stage.h"
+#include "pxr/usd/usd/timeCode.h"
+
+#include <map>
+#include <string>
 
 #include "pxr/base/tf/declarePtrs.h"
 
@@ -40,11 +44,27 @@ public:
     // Initialize the render manager
     void Initialize(const RenderSettings& settings = RenderSettings());
 
-    // Render a frame
+    // Render the stage at its canonical time (see GetCanonicalTime).
     void Render(const UsdStageRefPtr& stage);
+
+    // Render the stage at the given time. Repeated calls on one manager
+    // re-sync only what changed: the stage scene index dirties exactly its
+    // time-varying data when the time changes.
+    void Render(const UsdStageRefPtr& stage, UsdTimeCode time);
+
+    // The time the base render is evaluated at: startTimeCode when the
+    // stage authors one, else UsdTimeCode::EarliestTime(). Never depends
+    // on a requested animation range, so base renders are cacheable.
+    static UsdTimeCode GetCanonicalTime(const UsdStageRefPtr& stage);
 
     // Cleanup resources
     void Cleanup();
+
+    // Debug only: counters for checking that repeated renders don't
+    // accumulate state. "tasks" is the number of scene indices merged into
+    // the render index; "drawItems" is the total draw item count over all
+    // rprims. Not a stable API.
+    std::map<std::string, size_t> GetDebugCounts() const;
 
     HydraPassthroughRenderDataRefPtr GetRenderData() const;
 
@@ -53,6 +73,7 @@ public:
 private:
 
     bool _SetRendererPlugin(const TfToken& id);
+    bool _CreateRenderTasks();
 
     SdfPath _sceneDelegateId;
     UsdImagingStageSceneIndexRefPtr _stageSceneIndex;

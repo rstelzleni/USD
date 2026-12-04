@@ -18,7 +18,7 @@
 
 import collections
 
-from pxr import HydraPassthrough
+from pxr import HydraPassthrough, Usd
 
 # hydraId: the Hydra id of the object, as in RenderData (mesh.id etc.)
 # property: harness property name (HARNESS.md "Adapter contract")
@@ -58,7 +58,13 @@ def render_base(stage, refine_level=0, mode='welded'):
 
 def render_frame(stage, time, refine_level=0, mode='welded'):
     """Full render at one time code, in a new manager (stage 0)."""
-    raise NotImplementedError('Render(stage, timeCode) not implemented')
+    m = HydraPassthrough.RenderManager()
+    m.Initialize(_settings(refine_level))
+    try:
+        m.Render(stage, Usd.TimeCode(time))
+        return _extract(m, mode)
+    finally:
+        m.Cleanup()
 
 
 def render_animation(stage, start, end, stride, refine_level=0,
@@ -78,4 +84,13 @@ def debug_counts(stage, renders, refine_level=0):
     """Render `renders` times with ONE manager; return a list with one
     dict per render of debug counters (at least 'tasks' and
     'drawItems'), read through the debug-only accessor (stage 0)."""
-    raise NotImplementedError('debug counters not implemented')
+    m = HydraPassthrough.RenderManager()
+    m.Initialize(_settings(refine_level))
+    try:
+        counts = []
+        for _ in range(renders):
+            m.Render(stage)
+            counts.append(dict(m.GetDebugCounts()))
+        return counts
+    finally:
+        m.Cleanup()

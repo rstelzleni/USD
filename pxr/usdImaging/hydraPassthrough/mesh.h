@@ -34,6 +34,16 @@ class HydraPassthroughResourceRegistry;
 ///
 class HydraPassthroughMesh final : public HdMesh {
 public:
+    /// Debug only: draw items over all initialized reprs. Unlike
+    /// HdRprim::GetDrawItems this doesn't error for a never-synced rprim.
+    size_t GetDrawItemCount() const {
+        size_t n = 0;
+        for (auto const &r : _reprs) {
+            n += r.second->GetDrawItems().size();
+        }
+        return n;
+    }
+
     HF_MALLOC_TAG_NEW("new HydraPassthroughMesh");
 
     /// HydraPassthroughMesh constructor.

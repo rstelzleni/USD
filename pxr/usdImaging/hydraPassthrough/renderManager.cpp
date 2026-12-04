@@ -1,11 +1,16 @@
 #include "renderManager.h"
+#include "mesh.h"
 
 #include "instancer.h"
 
 #include "pxr/usdImaging/hydraPassthrough/renderDelegate.h"
 #include "pxr/usdImaging/usdImaging/stageSceneIndex.h"
 
+#include "pxr/imaging/hd/mergingSceneIndex.h"
 #include "pxr/imaging/hd/rendererPluginRegistry.h"
+#include "pxr/imaging/hd/rprim.h"
+#include "pxr/imaging/hd/tokens.h"
+#include "pxr/usd/sdf/schema.h"
 #include "pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h"
 
 
@@ -39,6 +44,10 @@ void HdPassthroughRenderManager::Initialize(const RenderSettings& settings) {
 
     // Create our render engine
     _engine = std::make_unique<HdEngine>();
+
+    if (!_CreateRenderTasks()) {
+        _engine = nullptr;
+    }
 }
 
 /*static*/
@@ -46,27 +55,21 @@ SdfPath HdPassthroughRenderManager::GetSceneDelegateId() {
     return SdfPath("/HdPassthroughSceneDelegate");
 }
 
-void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage) {
-    if (!stage) {
-        TF_CODING_ERROR("No stage provided for rendering.");
-        return;
-    }
+namespace {
+const SdfPath &
+_RenderTaskPrefix()
+{
+    static const SdfPath taskId("/HdPassthroughRenderManager/RenderTask");
+    return taskId;
+}
+} // anonymous namespace
 
-    if (!_engine || !_renderIndex || !_sceneIndex || !_stageSceneIndex) {
-        TF_CODING_ERROR("Render engine or index not initialized.");
-        return;
-    }
-
-    TF_PY_ALLOW_THREADS_IN_SCOPE();
-
-    // Set up the scene index with the stage
-    _stageSceneIndex->SetStage(stage);
-
-    // Set up the render tasks
-    const SdfPath taskId = SdfPath("/HdPassthroughRenderManager/RenderTask");
-
+bool HdPassthroughRenderManager::_CreateRenderTasks() {
+    // The render tasks don't depend on the stage or the time, so they are
+    // created once per manager. Creating them per Render() call inserted a
+    // new task controller scene index every frame.
     _taskControllerSceneIndex = HdxTaskControllerSceneIndex::New({
-        taskId, // prefix
+        _RenderTaskPrefix(), // prefix
         [](const TfToken &name) {
             // Just stub this out for our usage. If we add aov support
             // this is one place we'll need an update. Note that this
@@ -79,42 +82,72 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage) {
         });
     if (!_taskControllerSceneIndex) {
         TF_CODING_ERROR("Failed to create task controller scene index.");
-        return;
+        return false;
     }
     _renderIndex->InsertSceneIndex(
         _taskControllerSceneIndex,
-        taskId,
+        _RenderTaskPrefix(),
         /* needsPrefixing = */ false);
 
     // Set the render collection
     // subdivide by default, for now, I guess.
     HdReprSelector reprSelector = HdReprSelector(HdReprTokens->refined);
     const TfToken collectionName = HdTokens->geometry;
-    // This should probably be persistent, it's expensive to update
     HdRprimCollection collection = HdRprimCollection(collectionName, reprSelector);
-    // Yikes
     const SdfPathVector paths = {
         _sceneDelegateId, // This is equivalent to SdfPath(/)  in this context
     };
     collection.SetRootPaths(paths);
     _taskControllerSceneIndex->SetCollection(collection);
 
-    // _PrepareRender
     // Tags can include guides, proxies, etc.
     TfTokenVector renderTags{
         HdRenderTagTokens->geometry
     };
-    //_taskControllerSceneIndex->SetFreeCameraClipPlanes(params.clipPlanes);
     _taskControllerSceneIndex->SetRenderTags(renderTags);
     // Includes things like culling style, override color, camera lights, etc.
     // Use defaults for now
     HdxRenderTaskParams params;
     _taskControllerSceneIndex->SetRenderParams(params);
-    // Prepare render here also uses some extra scene indices for things like cull
-    // style, pruning lights and materials.
+    return true;
+}
 
-    // Render the frame using the engine
-    _engine->Execute(_renderIndex.get(), _taskControllerSceneIndex->GetRenderingTaskPaths());
+/*static*/
+UsdTimeCode HdPassthroughRenderManager::GetCanonicalTime(
+    const UsdStageRefPtr& stage)
+{
+    if (stage && stage->HasAuthoredMetadata(SdfFieldKeys->StartTimeCode)) {
+        return UsdTimeCode(stage->GetStartTimeCode());
+    }
+    return UsdTimeCode::EarliestTime();
+}
+
+void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage) {
+    Render(stage, GetCanonicalTime(stage));
+}
+
+void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage,
+                                        UsdTimeCode time) {
+    if (!stage) {
+        TF_CODING_ERROR("No stage provided for rendering.");
+        return;
+    }
+
+    if (!_engine || !_renderIndex || !_sceneIndex || !_stageSceneIndex ||
+            !_taskControllerSceneIndex) {
+        TF_CODING_ERROR("Render engine or index not initialized.");
+        return;
+    }
+
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
+
+    // SetStage is a no-op for the stage we already hold. A new stage resets
+    // the stage scene index's time to EarliestTime, so set the time after.
+    _stageSceneIndex->SetStage(stage);
+    _stageSceneIndex->SetTime(time);
+
+    _engine->Execute(_renderIndex.get(),
+                     _taskControllerSceneIndex->GetRenderingTaskPaths());
 
     // Native instance origins are not visible to the render delegate (they
     // are not rprims), so gather them from the scene index here.
@@ -122,10 +155,49 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage) {
             _sceneIndex, GetRenderData(), _sceneDelegateId);
 }
 
+std::map<std::string, size_t>
+HdPassthroughRenderManager::GetDebugCounts() const {
+    std::map<std::string, size_t> counts{{"tasks", 0}, {"drawItems", 0}};
+    if (!_renderIndex) {
+        return counts;
+    }
+
+    // Find the render index's merging scene index and count its inputs.
+    std::vector<HdSceneIndexBaseRefPtr> pending{
+        _renderIndex->GetTerminalSceneIndex()};
+    while (!pending.empty()) {
+        HdSceneIndexBaseRefPtr si = pending.back();
+        pending.pop_back();
+        if (auto merging = TfDynamic_cast<HdMergingSceneIndexRefPtr>(si)) {
+            counts["tasks"] = merging->GetInputScenes().size();
+            break;
+        }
+        if (auto filtering =
+                TfDynamic_cast<HdFilteringSceneIndexBaseRefPtr>(si)) {
+            for (auto const &input : filtering->GetInputScenes()) {
+                pending.push_back(input);
+            }
+        }
+    }
+
+    for (SdfPath const &id : _renderIndex->GetRprimIds()) {
+        if (auto mesh = dynamic_cast<HydraPassthroughMesh const *>(
+                _renderIndex->GetRprim(id))) {
+            counts["drawItems"] += mesh->GetDrawItemCount();
+        }
+    }
+    return counts;
+}
+
 void HdPassthroughRenderManager::Cleanup()
 {
     // Destroy objects in opposite order of construction.
     _engine = nullptr;
+
+    if (_renderIndex && _taskControllerSceneIndex) {
+        _renderIndex->RemoveSceneIndex(_taskControllerSceneIndex);
+    }
+    _taskControllerSceneIndex = nullptr;
 
     if (_renderIndex && _sceneIndex) {
         _renderIndex->RemoveSceneIndex(_sceneIndex);
