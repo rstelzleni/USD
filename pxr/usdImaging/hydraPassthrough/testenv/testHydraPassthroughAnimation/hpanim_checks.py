@@ -470,8 +470,14 @@ class Harness:
                         topo_skipped |= sk
                         i1 += ['t=%g %s' % (t, x) for x in m]
                         if stage is not None:
+                            # Topology-changed meshes hold their base
+                            # topology by design (I9's domain), so like I1,
+                            # I2 can't compare them with USD at t.
+                            held = got.copy()
+                            for oid in sk:
+                                held.objects.pop(oid, None)
                             i2 += ['t=%g %s' % (t, x) for x in
-                                   oracle_messages(stage, got, t,
+                                   oracle_messages(stage, held, t,
                                                    asset.refine)]
                     d = 'request %s' % (req,)
                     self.results.add('I1', asset.name, not i1, i1, d)
