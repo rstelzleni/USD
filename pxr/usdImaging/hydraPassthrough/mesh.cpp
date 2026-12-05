@@ -104,9 +104,34 @@ void HydraPassthroughMesh::Sync(HdSceneDelegate *sceneDelegate,
     _MeshReprConfig::DescArray descs = _GetReprDesc(reprToken);
     const HdMeshReprDesc &desc = descs[0];
 
+    const HdDirtyBits bits = *dirtyBits;
+    const SdfPath &id = GetId();
+
     _PopulateMeshValues(sceneDelegate, dirtyBits, desc, repr);
 
-    renderData->AddMesh(GetId(), _meshData);
+    if (!renderData->IsRecording()) {
+        renderData->AddMesh(id, _meshData);
+        return;
+    }
+
+    // Recording animation: the render data keeps the base render, and this
+    // frame's changes go to its samples. Transform, points and primvars
+    // arrive through the resource registry commit; sync owns visibility
+    // and instance data.
+    if (HdChangeTracker::IsTopologyDirty(bits, id)) {
+        // Time-varying topology is unsupported: the base topology and
+        // vertex data are held, and the render manager warns.
+        renderData->MarkTopologyChanged(id);
+    }
+    TfTokenVector fields;
+    if (HdChangeTracker::IsVisibilityDirty(bits, id)) {
+        fields.push_back(TfToken("visibility"));
+    }
+    if (HdChangeTracker::IsInstancerDirty(bits, id) ||
+        HdChangeTracker::IsInstanceIndexDirty(bits, id)) {
+        fields.push_back(TfToken("instance"));
+    }
+    renderData->AddMeshSample(id, _meshData, fields);
  }
 
 std::string
@@ -233,6 +258,17 @@ HydraPassthroughMesh::_PopulateMeshValues(HdSceneDelegate* sceneDelegate,
         // Toplogy was dirty, so we need to update the point and
         // primvar computations
         _UpdateTopologyDependentComputations(
+                sceneDelegate,
+                resourceRegistry,
+                desc,
+                repr,
+                dirtyBits);
+    } else if (HdChangeTracker::IsAnyPrimvarDirty(*dirtyBits, id) ||
+               HdChangeTracker::IsTransformDirty(*dirtyBits, id) ||
+               HdChangeTracker::IsExtentDirty(*dirtyBits, id) ||
+               HdChangeTracker::IsPrimIdDirty(*dirtyBits, id)) {
+        // Same sources as after a topology change, minus the topology work.
+        _UpdatePrimvarComputations(
                 sceneDelegate,
                 resourceRegistry,
                 desc,
@@ -445,6 +481,21 @@ HydraPassthroughMesh::_UpdateTopologyDependentComputations(
 
         resourceRegistry->AddIndexSources(id, std::move(sources));
     }
+
+    _UpdatePrimvarComputations(
+        sceneDelegate, resourceRegistry, desc, repr, dirtyBits);
+}
+
+void
+HydraPassthroughMesh::_UpdatePrimvarComputations(
+    HdSceneDelegate *sceneDelegate,
+    const std::shared_ptr<HydraPassthroughResourceRegistry> &resourceRegistry,
+    HdMeshReprDesc const &desc,
+    HdReprSharedPtr &repr,
+    HdDirtyBits     *dirtyBits
+    )
+{
+    const SdfPath &id = GetId();
 
     // Now populate primvar sources and computations that we need.
 

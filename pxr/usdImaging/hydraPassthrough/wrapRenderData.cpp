@@ -261,6 +261,69 @@ namespace {
     }
 }
 
+namespace {
+
+using _AnimRD = HydraPassthroughRenderData;
+
+_AnimRD::AnimationData
+_ExtractAnimationCopy(const _AnimRD &self, const std::string &mode)
+{
+    return self.ExtractAnimationCopy(TfToken(mode));
+}
+
+std::string
+_GetTrackProperty(const _AnimRD::AnimationTrack &t)
+{
+    return t.property.GetString();
+}
+
+std::string
+_GetTrackInterpolation(const _AnimRD::AnimationTrack &t)
+{
+    return t.interpolation.GetString();
+}
+
+std::vector<double>
+_GetTrackFrames(const _AnimRD::AnimationTrack &t)
+{
+    return t.frames;
+}
+
+std::vector<VtValue>
+_GetTrackValues(const _AnimRD::AnimationTrack &t)
+{
+    return t.values;
+}
+
+std::vector<double>
+_GetAnimationFrames(const _AnimRD::AnimationData &d)
+{
+    return d.frames;
+}
+
+size_t
+_GetTrackCount(const _AnimRD::AnimationData &d)
+{
+    return d.tracks.size();
+}
+
+const _AnimRD::AnimationTrack *
+_GetTrack(const _AnimRD::AnimationData &d, size_t index)
+{
+    if (index >= d.tracks.size()) {
+        TfPyThrowIndexError("track index out of range");
+    }
+    return &d.tracks[index];
+}
+
+SdfPathVector
+_GetTopologyChangedIds(const _AnimRD::AnimationData &d)
+{
+    return d.topologyChangedIds;
+}
+
+} // anonymous namespace
+
 void
 wrapRenderData()
 {
@@ -318,6 +381,28 @@ wrapRenderData()
              &This::ExtractDeindexedRenderDataCopy)
         .def("ExtractWeldedRenderDataCopy",
              &This::ExtractWeldedRenderDataCopy)
+        .def("ExtractAnimationCopy", &::_ExtractAnimationCopy,
+             (arg("mode")="deindexed"))
+        ;
+
+    class_<This::AnimationTrack>("AnimationTrack", no_init)
+        .def_readonly("id", &This::AnimationTrack::id)
+        .add_property("property", &::_GetTrackProperty)
+        .add_property("interpolation", &::_GetTrackInterpolation)
+        .def("GetFrames", &::_GetTrackFrames,
+             return_value_policy<TfPySequenceToList>())
+        .def("GetValues", &::_GetTrackValues,
+             return_value_policy<TfPySequenceToList>())
+        ;
+
+    class_<This::AnimationData>("AnimationData", no_init)
+        .def("GetFrames", &::_GetAnimationFrames,
+             return_value_policy<TfPySequenceToList>())
+        .def("GetTrackCount", &::_GetTrackCount)
+        .def("GetTrack", &::_GetTrack, (arg("index")),
+             return_internal_reference())
+        .def("GetTopologyChangedIds", &::_GetTopologyChangedIds,
+             return_value_policy<TfPySequenceToList>())
         ;
 
     class_<This::RenderData>("RenderDataStruct", no_init)

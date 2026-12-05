@@ -34,6 +34,13 @@ _RenderAtTime(This &self, const UsdStagePtr &stage, const UsdTimeCode &time)
     self.Render(UsdStageRefPtr(stage), time);
 }
 
+void
+_RenderAnimation(This &self, const UsdStagePtr &stage,
+                 double start, double end, double stride)
+{
+    self.RenderAnimation(UsdStageRefPtr(stage), start, end, stride);
+}
+
 UsdTimeCode
 _GetCanonicalTime(const UsdStagePtr &stage)
 {
@@ -66,6 +73,8 @@ wrapRenderManager()
         .def("Initialize", &This::Initialize, arg("settings")=This::RenderSettings())
         .def("Render", &_Render, (arg("stage")))
         .def("Render", &_RenderAtTime, (arg("stage"), arg("time")))
+        .def("RenderAnimation", &_RenderAnimation,
+             (arg("stage"), arg("start"), arg("end"), arg("stride")=1.0))
         .def("Cleanup", &This::Cleanup)
         .def("GetDebugCounts", &_GetDebugCounts)
 

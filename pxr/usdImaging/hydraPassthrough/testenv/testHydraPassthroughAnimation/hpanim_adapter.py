@@ -29,6 +29,9 @@ Track = collections.namedtuple(
 
 MODES = ('welded', 'deindexed')
 
+# Render data extraction mode -> animation extraction mode.
+_ANIM_MODES = {'deindexed': 'deindexed'}
+
 
 def _settings(refine_level):
     s = HydraPassthrough.RenderSettings()
@@ -71,7 +74,23 @@ def render_animation(stage, start, end, stride, refine_level=0,
                      mode='welded'):
     """Base render plus tracks for [start, end] at stride, from one
     manager. Returns (RenderDataStruct base, list[Track])."""
-    raise NotImplementedError('animation rendering not implemented')
+    if mode not in _ANIM_MODES:
+        raise NotImplementedError('animation extraction in %s mode' % mode)
+    m = HydraPassthrough.RenderManager()
+    m.Initialize(_settings(refine_level))
+    try:
+        m.RenderAnimation(stage, start, end, stride)
+        data = m.GetRenderData()
+        base = _extract(m, mode)
+        anim = data.ExtractAnimationCopy(_ANIM_MODES[mode])
+        tracks = []
+        for i in range(anim.GetTrackCount()):
+            t = anim.GetTrack(i)
+            tracks.append(Track(t.id, t.property, t.GetFrames(),
+                                t.GetValues(), t.interpolation))
+        return base, tracks
+    finally:
+        m.Cleanup()
 
 
 def mapping_hashes(render_data):

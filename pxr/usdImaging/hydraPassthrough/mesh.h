@@ -122,6 +122,16 @@ private:
         HdReprSharedPtr &repr,
         HdDirtyBits     *dirtyBits);
 
+    // Primvar, transform and normal sources. Runs after a topology change,
+    // and on its own when only primvars or the transform are dirty (e.g.
+    // a time change on animated data).
+    void _UpdatePrimvarComputations(
+        HdSceneDelegate* sceneDelegate,
+        const std::shared_ptr<HydraPassthroughResourceRegistry> &resourceRegistry,
+        HdMeshReprDesc const &desc,
+        HdReprSharedPtr &repr,
+        HdDirtyBits     *dirtyBits);
+
     void _PrepareNormalComputations(
             const SdfPath &id,
             const std::shared_ptr<HydraPassthroughResourceRegistry> &resourceRegistry,

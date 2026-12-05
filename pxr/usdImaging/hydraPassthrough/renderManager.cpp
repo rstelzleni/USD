@@ -1,4 +1,6 @@
 #include "renderManager.h"
+
+#include <cmath>
 #include "mesh.h"
 
 #include "instancer.h"
@@ -153,6 +155,50 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage,
     // are not rprims), so gather them from the scene index here.
     HydraPassthroughInstancer::PopulateInstancerOrigins(
             _sceneIndex, GetRenderData(), _sceneDelegateId);
+}
+
+void HdPassthroughRenderManager::RenderAnimation(
+    const UsdStageRefPtr& stage, double start, double end, double stride)
+{
+    if (!(stride > 0.0)) {
+        TF_CODING_ERROR("RenderAnimation stride must be positive, got %g",
+                        stride);
+        return;
+    }
+    if (end < start) {
+        TF_CODING_ERROR("RenderAnimation end %g is before start %g",
+                        end, start);
+        return;
+    }
+
+    Render(stage);
+    if (!_stageSceneIndex || !_taskControllerSceneIndex) {
+        return;
+    }
+
+    HydraPassthroughRenderDataRefPtr renderData = GetRenderData();
+    // Same sample count rule as the time codes a client would request.
+    const size_t count =
+        static_cast<size_t>(std::floor((end - start) / stride + 1e-9)) + 1;
+
+    renderData->BeginRecording();
+    {
+        TF_PY_ALLOW_THREADS_IN_SCOPE();
+        for (size_t k = 0; k < count; ++k) {
+            const double time = start + k * stride;
+            renderData->BeginFrame(time);
+            _stageSceneIndex->SetTime(UsdTimeCode(time));
+            _engine->Execute(_renderIndex.get(),
+                             _taskControllerSceneIndex->GetRenderingTaskPaths());
+        }
+    }
+    renderData->EndRecording();
+
+    for (const SdfPath &id : renderData->GetTopologyChangedIds()) {
+        TF_WARN("HydraPassthrough: the topology of %s changes over time. "
+                "Time-varying topology is not supported; holding its base "
+                "topology and vertex data.", id.GetText());
+    }
 }
 
 std::map<std::string, size_t>

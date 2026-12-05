@@ -52,6 +52,15 @@ public:
     // time-varying data when the time changes.
     void Render(const UsdStageRefPtr& stage, UsdTimeCode time);
 
+    // Render the base (as Render(stage)), then record animation for the
+    // time codes start, start + stride, ... up to end (inclusive when it
+    // falls on the stride). Each frame re-syncs only time-varying data.
+    // The render data keeps the base render; the recorded frames are read
+    // with HydraPassthroughRenderData::ExtractAnimationCopy. Meshes with
+    // time-varying topology get a warning and hold their base topology.
+    void RenderAnimation(const UsdStageRefPtr& stage,
+                         double start, double end, double stride = 1.0);
+
     // The time the base render is evaluated at: startTimeCode when the
     // stage authors one, else UsdTimeCode::EarliestTime(). Never depends
     // on a requested animation range, so base renders are cacheable.

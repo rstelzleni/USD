@@ -1,4 +1,6 @@
 #include "renderDelegate.h"
+
+#include <atomic>
 #include "instancer.h"
 #include "light.h"
 #include "material.h"
@@ -82,6 +84,31 @@ TfTokenVector const &HydraPassthroughRenderDelegate::GetSupportedBprimTypes() co
     return SUPPORTED_BPRIM_TYPES;
 }
 
+namespace {
+
+// HdCamera that remembers whether it synced since the last commit, so
+// CommitResources only publishes cameras that changed. Republishing every
+// camera on every commit made static cameras look animated while
+// recording.
+class _Camera final : public HdCamera {
+public:
+    using HdCamera::HdCamera;
+
+    void Sync(HdSceneDelegate *sceneDelegate,
+              HdRenderParam *renderParam,
+              HdDirtyBits *dirtyBits) override {
+        HdCamera::Sync(sceneDelegate, renderParam, dirtyBits);
+        _synced = true;
+    }
+
+    bool TakeSynced() { return _synced.exchange(false); }
+
+private:
+    std::atomic<bool> _synced{false};
+};
+
+} // anonymous namespace
+
 HdResourceRegistrySharedPtr HydraPassthroughRenderDelegate::GetResourceRegistry() const {
     return _resourceRegistry;
 }
@@ -100,6 +127,9 @@ void HydraPassthroughRenderDelegate::CommitResources(HdChangeTracker *tracker) {
     for (const auto& it : _cameraMap) {
         HdCamera *cam = it.second;
         if (!scenePrefix.IsEmpty() && !cam->GetId().HasPrefix(scenePrefix)) {
+            continue;
+        }
+        if (!static_cast<_Camera*>(cam)->TakeSynced()) {
             continue;
         }
         _renderData->AddCamera(cam);
@@ -132,7 +162,7 @@ HdSprim *HydraPassthroughRenderDelegate::CreateSprim(TfToken const &typeId,
     if (typeId == HdPrimTypeTokens->camera) {
         // Track the camera we return here so we can extract the camera data
         // once it's synced.
-        HdCamera *camera = new HdCamera(sprimId);
+        HdCamera *camera = new _Camera(sprimId);
         _cameraMap[sprimId] = camera;
         return camera;
     }

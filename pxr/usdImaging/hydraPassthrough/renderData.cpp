@@ -11,6 +11,9 @@
 #include "pxr/imaging/hd/vtBufferSource.h"
 
 #include "pxr/base/vt/value.h"
+#include "pxr/base/tf/staticTokens.h"
+
+#include <algorithm>
 
 #include <numeric>
 
@@ -171,7 +174,27 @@ HydraPassthroughRenderData::AddMesh(
     const SdfPath& id,
     const MeshData& meshData) {
     const std::lock_guard<std::mutex> lock(_meshMutex);
-    _renderData.meshes[id] = meshData;
+    auto it = _renderData.meshes.find(id);
+    if (it == _renderData.meshes.end()) {
+        _renderData.meshes[id] = meshData;
+        return;
+    }
+
+    // Only replace what sync owns. Transform, points, indices and primvars
+    // arrive from the resource registry commit (CopyPrimvarBufferSource),
+    // which only resends dirty sources; replacing the whole entry would
+    // drop clean ones on a re-sync.
+    MeshData &existing = it->second;
+    existing.id = meshData.id;
+    existing.materialId = meshData.materialId;
+    existing.visible = meshData.visible;
+    existing.doubleSided = meshData.doubleSided;
+    existing.geomSubsets = meshData.geomSubsets;
+    existing.instancerId = meshData.instancerId;
+    existing.instanceTransforms = meshData.instanceTransforms;
+    existing.instanceIndices = meshData.instanceIndices;
+    existing.instancePrimvars = meshData.instancePrimvars;
+    existing.fvarTopologyTracker = meshData.fvarTopologyTracker;
 }
 
 void
@@ -238,6 +261,13 @@ HydraPassthroughRenderData::AddCamera(const HdCamera* camera) {
     }
 
     {
+        const std::lock_guard<std::mutex> lock(_recordingMutex);
+        if (_recording) {
+            _CurrentFrame().cameras[camData.id] = camData;
+            return;
+        }
+    }
+    {
         const std::lock_guard<std::mutex> lock(_cameraMutex);
         _renderData.cameras[camData.id] = camData;
     }
@@ -246,6 +276,13 @@ HydraPassthroughRenderData::AddCamera(const HdCamera* camera) {
 void
 HydraPassthroughRenderData::AddLight(const SdfPath& id,
                                      const LightData& lightData) {
+    {
+        const std::lock_guard<std::mutex> lock(_recordingMutex);
+        if (_recording) {
+            _CurrentFrame().lights[id] = lightData;
+            return;
+        }
+    }
     const std::lock_guard<std::mutex> lock(_lightMutex);
     _renderData.lights[id] = lightData;
 }
@@ -253,6 +290,13 @@ HydraPassthroughRenderData::AddLight(const SdfPath& id,
 void
 HydraPassthroughRenderData::AddMaterial(const SdfPath& id,
                                         const MaterialData& matData) {
+    {
+        const std::lock_guard<std::mutex> lock(_recordingMutex);
+        if (_recording) {
+            _CurrentFrame().materials[id] = matData;
+            return;
+        }
+    }
     const std::lock_guard<std::mutex> lock(_materialMutex);
     _renderData.materials[id] = matData;
 }
@@ -324,6 +368,33 @@ HydraPassthroughRenderData::CopyPrimvarBufferSource(
     // also maybe transform and transform inverse? others?
     if (sourceType != HydraPassthroughResourceRegistry::PrimvarSourceType::Primvar &&
         sourceType != HydraPassthroughResourceRegistry::PrimvarSourceType::Index) {
+        return;
+    }
+
+    if (IsRecording()) {
+        // Index buffers only change with topology, which the mesh detects
+        // and holds while recording (see HydraPassthroughMesh::Sync).
+        if (sourceType ==
+                HydraPassthroughResourceRegistry::PrimvarSourceType::Index ||
+            source->GetNumElements() == 0) {
+            return;
+        }
+        const TfToken& name = source->GetName();
+        if (name == HdTokens->transformInverse) {
+            return;
+        }
+        VtValue value;
+        if (auto constantVtSource =
+                std::dynamic_pointer_cast<
+                HydraPassthroughConstantVtBufferSource>(source)) {
+            value = constantVtSource->GetValue();
+        } else {
+            const bool isArray =
+                interpolation != HdInterpolationConstant &&
+                interpolation != HdInterpolationCount;
+            value = HdTypeUtil::CastRenderDataToCppType(source, isArray);
+        }
+        _RecordPrimvar(id, name, value, interpolation);
         return;
     }
 
@@ -682,6 +753,455 @@ HydraPassthroughRenderData::GetSceneGraphInstancerIds() const
 {
     const std::lock_guard<std::mutex> lock(_instancerMutex);
     return _renderData.GetSceneGraphInstancerIds();
+}
+
+
+// ---------------------------------------------------------------------------
+// Animation recording
+
+TF_DEFINE_PRIVATE_TOKENS(
+    _animTokens,
+    (transform)
+    (visibility)
+    (instance)
+    (instanceTransforms)
+    (instanceIndices)
+    (points)
+    (normals)
+    (smoothNormals)
+    (step)
+    (linear)
+    (raw)
+    (deindexed)
+);
+
+void
+HydraPassthroughRenderData::BeginRecording()
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _recording = true;
+    _frames.clear();
+    _topologyChanged.clear();
+}
+
+void
+HydraPassthroughRenderData::BeginFrame(double time)
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    if (!_recording) {
+        TF_CODING_ERROR("BeginFrame called while not recording");
+        return;
+    }
+    _frames.emplace_back();
+    _frames.back().time = time;
+}
+
+void
+HydraPassthroughRenderData::EndRecording()
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _recording = false;
+}
+
+bool
+HydraPassthroughRenderData::IsRecording() const
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return _recording;
+}
+
+HydraPassthroughRenderData::_FrameSamples &
+HydraPassthroughRenderData::_CurrentFrame()
+{
+    if (_frames.empty()) {
+        // Syncs before the first BeginFrame; keep them somewhere harmless.
+        TF_CODING_ERROR("Recording a sample before BeginFrame");
+        _frames.emplace_back();
+    }
+    return _frames.back();
+}
+
+void
+HydraPassthroughRenderData::AddMeshSample(
+    const SdfPath& id,
+    const MeshData& meshData,
+    const TfTokenVector& fields)
+{
+    if (fields.empty()) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _MeshSample &sample = _CurrentFrame().meshes[id];
+    for (const TfToken &field : fields) {
+        sample.fields.insert(field);
+        if (field == _animTokens->visibility) {
+            sample.data.visible = meshData.visible;
+        } else if (field == _animTokens->instance) {
+            sample.data.instanceTransforms = meshData.instanceTransforms;
+            sample.data.instanceIndices = meshData.instanceIndices;
+            sample.data.instancePrimvars = meshData.instancePrimvars;
+        }
+    }
+}
+
+void
+HydraPassthroughRenderData::_RecordPrimvar(
+    const SdfPath& id,
+    const TfToken& name,
+    const VtValue& value,
+    HdInterpolation interpolation)
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _MeshSample &sample = _CurrentFrame().meshes[id];
+    if (name == HdTokens->transform) {
+        if (value.IsHolding<GfMatrix4d>()) {
+            sample.data.transform = value.UncheckedGet<GfMatrix4d>();
+            sample.fields.insert(_animTokens->transform);
+        }
+        return;
+    }
+    if (name == HdTokens->points) {
+        sample.data.points = value;
+    }
+    sample.data.primvars[name] = { value, interpolation };
+    sample.fields.insert(name);
+}
+
+bool
+HydraPassthroughRenderData::MarkTopologyChanged(const SdfPath& id)
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return _topologyChanged.insert(id).second;
+}
+
+SdfPathVector
+HydraPassthroughRenderData::GetTopologyChangedIds() const
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return SdfPathVector(_topologyChanged.begin(), _topologyChanged.end());
+}
+
+namespace {
+
+using _RD = HydraPassthroughRenderData;
+
+bool
+_IsVertexField(const TfToken &field)
+{
+    return field != _animTokens->transform &&
+           field != _animTokens->visibility &&
+           field != _animTokens->instance;
+}
+
+TfToken
+_PropertyForField(const TfToken &field)
+{
+    if (field == _animTokens->normals || field == _animTokens->smoothNormals) {
+        return _animTokens->normals;
+    }
+    if (field == _animTokens->points || field == _animTokens->transform ||
+        field == _animTokens->visibility) {
+        return field;
+    }
+    return TfToken("primvars:" + field.GetString());
+}
+
+TfToken
+_InterpolationFor(const TfToken &property, const VtValue &value)
+{
+    if (property == _animTokens->visibility ||
+        property == _animTokens->instanceIndices ||
+        value.IsHolding<bool>() || value.IsHolding<int>() ||
+        value.IsHolding<TfToken>() || value.IsHolding<std::string>() ||
+        value.IsHolding<SdfPath>() ||
+        value.IsHolding<VtBoolArray>() || value.IsHolding<VtIntArray>() ||
+        value.IsHolding<VtTokenArray>() || value.IsHolding<VtStringArray>()) {
+        return _animTokens->step;
+    }
+    return _animTokens->linear;
+}
+
+// Per-field accessors for sprims, named as the track properties.
+template <class T>
+using _FieldTable = std::vector<std::pair<TfToken, VtValue (*)(const T &)>>;
+
+#define _FIELD(T, name) \
+    { TfToken(#name), [](const T &d) { return VtValue(d.name); } }
+
+const _FieldTable<_RD::CameraData> &
+_CameraFields()
+{
+    using C = _RD::CameraData;
+    static const _FieldTable<C> table = {
+        _FIELD(C, transform),
+        _FIELD(C, focalLength),
+        _FIELD(C, horizontalAperture),
+        _FIELD(C, verticalAperture),
+        _FIELD(C, horizontalApertureOffset),
+        _FIELD(C, verticalApertureOffset),
+        _FIELD(C, clippingRange),
+        _FIELD(C, fStop),
+        _FIELD(C, focusDistance),
+        _FIELD(C, focusOn),
+        _FIELD(C, dofAspect),
+        _FIELD(C, shutterOpen),
+        _FIELD(C, shutterClose),
+        _FIELD(C, linearExposureScale),
+    };
+    return table;
+}
+
+const _FieldTable<_RD::LightData> &
+_LightFields()
+{
+    using L = _RD::LightData;
+    static const _FieldTable<L> table = {
+        _FIELD(L, transform),
+        { TfToken("visibility"),
+          [](const L &d) { return VtValue(d.visible); } },
+        _FIELD(L, intensity),
+        _FIELD(L, exposure),
+        _FIELD(L, color),
+        _FIELD(L, enableColorTemperature),
+        _FIELD(L, colorTemperature),
+        _FIELD(L, normalize),
+        _FIELD(L, diffuse),
+        _FIELD(L, specular),
+        _FIELD(L, radius),
+        _FIELD(L, length),
+        _FIELD(L, width),
+        _FIELD(L, height),
+        _FIELD(L, angle),
+        _FIELD(L, shapingFocus),
+        _FIELD(L, shapingFocusTint),
+        _FIELD(L, shapingConeAngle),
+        _FIELD(L, shapingConeSoftness),
+        _FIELD(L, shadowEnable),
+        _FIELD(L, shadowColor),
+        _FIELD(L, shadowDistance),
+        _FIELD(L, shadowFalloff),
+        _FIELD(L, shadowFalloffGamma),
+    };
+    return table;
+}
+
+#undef _FIELD
+
+// Accumulates one track per property for one object.
+class _TrackBuilder {
+public:
+    _TrackBuilder(const SdfPath &id, const std::vector<double> &frames)
+        : _id(id), _frames(frames) {}
+
+    void Add(size_t frameIndex, const TfToken &property, const VtValue &v) {
+        auto &values = _values[property];
+        values.resize(_frames.size());
+        values[frameIndex] = v;
+    }
+
+    void Emit(std::vector<_RD::AnimationTrack> *out) {
+        for (auto &entry : _values) {
+            _RD::AnimationTrack track;
+            track.id = _id;
+            track.property = entry.first;
+            track.frames = _frames;
+            track.values = std::move(entry.second);
+            track.interpolation =
+                _InterpolationFor(track.property, track.values.front());
+            out->push_back(std::move(track));
+        }
+    }
+
+private:
+    SdfPath _id;
+    const std::vector<double> &_frames;
+    std::map<TfToken, std::vector<VtValue>> _values;
+};
+
+} // anonymous namespace
+
+HydraPassthroughRenderData::AnimationData
+HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
+{
+    AnimationData out;
+    if (mode != _animTokens->raw && mode != _animTokens->deindexed) {
+        TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
+                        mode.GetText());
+        return out;
+    }
+    const bool deindex = mode == _animTokens->deindexed;
+
+    // Snapshot the recorded samples and the base data they apply to.
+    std::vector<_FrameSamples> frames;
+    std::set<SdfPath> topologyChanged;
+    {
+        const std::lock_guard<std::mutex> lock(_recordingMutex);
+        frames = _frames;
+        topologyChanged = _topologyChanged;
+    }
+    RenderData base;
+    {
+        const std::lock_guard<std::mutex> lock1(_meshMutex);
+        const std::lock_guard<std::mutex> lock2(_cameraMutex);
+        const std::lock_guard<std::mutex> lock3(_lightMutex);
+        const std::lock_guard<std::mutex> lock4(_materialMutex);
+        base = _renderData;
+    }
+
+    for (const _FrameSamples &frame : frames) {
+        out.frames.push_back(frame.time);
+    }
+    out.topologyChangedIds.assign(topologyChanged.begin(),
+                                  topologyChanged.end());
+
+    // Objects in sorted order so output order doesn't depend on hash maps.
+    std::set<SdfPath> meshIds, cameraIds, lightIds, materialIds;
+    for (const _FrameSamples &frame : frames) {
+        for (const auto &e : frame.meshes) meshIds.insert(e.first);
+        for (const auto &e : frame.cameras) cameraIds.insert(e.first);
+        for (const auto &e : frame.lights) lightIds.insert(e.first);
+        for (const auto &e : frame.materials) materialIds.insert(e.first);
+    }
+
+    // Meshes. A prim that isn't dirty at a frame holds its value from the
+    // previous frame (or the base, before its first sample): that is what
+    // Hydra's dirty tracking guarantees, so carrying values forward is
+    // exact, not an approximation.
+    for (const SdfPath &id : meshIds) {
+        auto baseIt = base.meshes.find(id);
+        if (baseIt == base.meshes.end()) {
+            continue;
+        }
+        const bool holdVertexData = topologyChanged.count(id) > 0;
+
+        std::set<TfToken> fields;
+        for (const _FrameSamples &frame : frames) {
+            auto it = frame.meshes.find(id);
+            if (it == frame.meshes.end()) continue;
+            for (const TfToken &f : it->second.fields) {
+                if (holdVertexData && _IsVertexField(f)) continue;
+                fields.insert(f);
+            }
+        }
+        if (fields.empty()) {
+            continue;
+        }
+        const bool anyVertexField = std::any_of(
+            fields.begin(), fields.end(), _IsVertexField);
+
+        _TrackBuilder builder(id, out.frames);
+        MeshData state = baseIt->second;
+        MeshData expanded;
+        bool haveExpanded = false;
+
+        for (size_t k = 0; k < frames.size(); ++k) {
+            bool vertexChanged = false;
+            auto it = frames[k].meshes.find(id);
+            if (it != frames[k].meshes.end()) {
+                const MeshData &d = it->second.data;
+                for (const TfToken &f : it->second.fields) {
+                    if (!fields.count(f)) continue;
+                    if (f == _animTokens->transform) {
+                        state.transform = d.transform;
+                    } else if (f == _animTokens->visibility) {
+                        state.visible = d.visible;
+                    } else if (f == _animTokens->instance) {
+                        state.instanceTransforms = d.instanceTransforms;
+                        state.instanceIndices = d.instanceIndices;
+                        state.instancePrimvars = d.instancePrimvars;
+                    } else {
+                        if (f == _animTokens->points) {
+                            state.points = d.points;
+                        }
+                        auto pv = d.primvars.find(f);
+                        if (pv != d.primvars.end()) {
+                            state.primvars[f] = pv->second;
+                        }
+                        vertexChanged = true;
+                    }
+                }
+            }
+
+            // Vertex data goes through the same extraction as the base
+            // mesh, so tracks match its layout.
+            if (anyVertexField && (vertexChanged || !haveExpanded)) {
+                expanded = state;
+                if (deindex) {
+                    PackagingUtil::BuildDrawGroups(&expanded);
+                    PackagingUtil::DeindexMesh(&expanded);
+                }
+                haveExpanded = true;
+            }
+
+            for (const TfToken &f : fields) {
+                if (f == _animTokens->transform) {
+                    builder.Add(k, f, VtValue(state.transform));
+                } else if (f == _animTokens->visibility) {
+                    builder.Add(k, f, VtValue(state.visible));
+                } else if (f == _animTokens->instance) {
+                    builder.Add(k, _animTokens->instanceTransforms,
+                                VtValue(state.instanceTransforms));
+                    builder.Add(k, _animTokens->instanceIndices,
+                                VtValue(state.instanceIndices));
+                } else if (f == _animTokens->points) {
+                    builder.Add(k, f, expanded.points);
+                } else {
+                    auto pv = expanded.primvars.find(f);
+                    builder.Add(k, _PropertyForField(f),
+                                pv != expanded.primvars.end() ?
+                                pv->second.data : VtValue());
+                }
+            }
+        }
+        builder.Emit(&out.tracks);
+    }
+
+    // Cameras and lights: one track per field.
+    auto pivotSprims = [&](const std::set<SdfPath> &ids, auto baseMap,
+                           auto framesMember, const auto &table) {
+        for (const SdfPath &id : ids) {
+            auto baseIt = baseMap->find(id);
+            if (baseIt == baseMap->end()) continue;
+            auto state = baseIt->second;
+            _TrackBuilder builder(id, out.frames);
+            for (size_t k = 0; k < frames.size(); ++k) {
+                const auto &samples = frames[k].*framesMember;
+                auto it = samples.find(id);
+                if (it != samples.end()) {
+                    state = it->second;
+                }
+                for (const auto &field : table) {
+                    builder.Add(k, field.first, field.second(state));
+                }
+            }
+            builder.Emit(&out.tracks);
+        }
+    };
+    pivotSprims(cameraIds, &base.cameras, &_FrameSamples::cameras,
+                _CameraFields());
+    pivotSprims(lightIds, &base.lights, &_FrameSamples::lights,
+                _LightFields());
+
+    // Materials: one track per parameter.
+    for (const SdfPath &id : materialIds) {
+        auto baseIt = base.materials.find(id);
+        if (baseIt == base.materials.end()) continue;
+        MaterialData state = baseIt->second;
+        _TrackBuilder builder(id, out.frames);
+        for (size_t k = 0; k < frames.size(); ++k) {
+            auto it = frames[k].materials.find(id);
+            if (it != frames[k].materials.end()) {
+                state = it->second;
+            }
+            for (const HydraPassthroughMaterialParam &p :
+                     state.materialParams) {
+                builder.Add(k, TfToken("params:" + p.name), p.fallbackValue);
+            }
+        }
+        builder.Emit(&out.tracks);
+    }
+
+    return out;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

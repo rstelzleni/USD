@@ -25,7 +25,9 @@
 
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -400,6 +402,42 @@ public:
         SdfPathVector GetSceneGraphInstancerIds() const;
     };
 
+    /// One animated property of one object over a frame range.
+    ///
+    /// id is the object's Hydra id, as in the render data. property names
+    /// the field to update: "transform", "visibility", "points", "normals"
+    /// (authored normals or computed smoothNormals), "primvars:<name>",
+    /// "instanceTransforms", "instanceIndices", camera and light field
+    /// names (e.g. "focalLength", "intensity"), or "params:<name>" for
+    /// material parameters. values holds one entry per frame. Vertex data
+    /// uses the same layout as the extraction mode's base meshes.
+    ///
+    /// interpolation is "step" for discrete values (visibility, instance
+    /// indices, booleans, integers, tokens and strings) and "linear"
+    /// otherwise.
+    class AnimationTrack {
+    public:
+        SdfPath id;
+        TfToken property;
+        std::vector<double> frames;
+        std::vector<VtValue> values;
+        TfToken interpolation;
+    };
+
+    /// Tracks for one recorded frame range; see RenderAnimation on the
+    /// render manager. Applying every track's value at a frame to the base
+    /// render data gives the render at that frame.
+    class AnimationData {
+    public:
+        std::vector<double> frames;
+        std::vector<AnimationTrack> tracks;
+
+        // Meshes whose topology changed during the range. Their vertex
+        // data (points, normals, primvars) has no tracks: the base
+        // topology and vertex data are held.
+        SdfPathVector topologyChangedIds;
+    };
+
     static HydraPassthroughRenderDataRefPtr New() {
         return TfCreateRefPtr(new HydraPassthroughRenderData());
     }
@@ -419,6 +457,37 @@ public:
 
     void AddSceneGraphInstancer(const SdfPath& id,
                                 const SceneGraphInstancerData& instancerData);
+
+    /// Animation recording.
+    ///
+    /// While recording, prim syncs and resource commits write the values
+    /// that changed into the current frame's samples instead of the render
+    /// data, so the render data keeps the base render. BeginRecording
+    /// discards previous samples; BeginFrame starts the samples for one
+    /// time code.
+    void BeginRecording();
+    void BeginFrame(double time);
+    void EndRecording();
+    bool IsRecording() const;
+
+    /// Record a mesh's sync-time values for the current frame. fields
+    /// names what changed: "visibility" and/or "instance".
+    void AddMeshSample(const SdfPath& id,
+                       const MeshData& meshData,
+                       const TfTokenVector& fields);
+
+    /// Record that a mesh's topology changed while recording. Returns true
+    /// the first time for a mesh in this recording.
+    bool MarkTopologyChanged(const SdfPath& id);
+
+    /// Meshes marked by MarkTopologyChanged in the current or last
+    /// recording, sorted.
+    SdfPathVector GetTopologyChangedIds() const;
+
+    /// Extract tracks for the recorded frames. mode is "raw" (vertex data
+    /// as synced, matching ExtractRenderDataCopy) or "deindexed" (matching
+    /// ExtractDeindexedRenderDataCopy).
+    AnimationData ExtractAnimationCopy(const TfToken& mode) const;
 
     /// Copy a potentially computed primvar source value into the render data.
     void CopyPrimvarBufferSource(
@@ -510,6 +579,30 @@ private:
 
     // The actual contained data.
     RenderData _renderData;
+
+    // Animation recording state; see BeginRecording.
+    struct _MeshSample {
+        MeshData data;
+        std::set<TfToken> fields;
+    };
+    struct _FrameSamples {
+        double time = 0.0;
+        TfHashMap<SdfPath, _MeshSample, TfHash> meshes;
+        TfHashMap<SdfPath, CameraData, TfHash> cameras;
+        TfHashMap<SdfPath, LightData, TfHash> lights;
+        TfHashMap<SdfPath, MaterialData, TfHash> materials;
+    };
+    mutable std::mutex _recordingMutex;
+    bool _recording = false;
+    std::vector<_FrameSamples> _frames;
+    std::set<SdfPath> _topologyChanged;
+
+    // Returns the current frame's samples; _recordingMutex must be held.
+    _FrameSamples &_CurrentFrame();
+    void _RecordPrimvar(const SdfPath& id,
+                        const TfToken& name,
+                        const VtValue& value,
+                        HdInterpolation interpolation);
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
