@@ -493,6 +493,8 @@ wrapRenderData()
         .def_readonly("doubleSided", &This::MeshData::doubleSided)
         .def_readonly("transform", &This::MeshData::transform)
         .def_readonly("faceVaryingChannels", &This::MeshData::faceVaryingChannels)
+        .def_readonly("vertexAnimated", &This::MeshData::vertexAnimated)
+        .def_readonly("mappingHash", &This::MeshData::mappingHash)
 
         .def("GetAllPrimvars", &_GetAllPrimvars,
              return_value_policy<TfPySequenceToList>())

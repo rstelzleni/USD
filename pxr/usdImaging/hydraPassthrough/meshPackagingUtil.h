@@ -45,8 +45,20 @@ namespace HydraPassthroughMeshPackagingUtil
     /// is kept as the simple reference implementation. Expanded primvars
     /// report vertex interpolation, since they are indexed alongside the
     /// points.
+    ///
+    /// If outputCorners is given, it receives the mapping: for each output
+    /// vertex, the corner (in faceVertexIndices order before welding) its
+    /// values come from. Gathering a DeindexMesh result of the same mesh
+    /// through it reproduces the welded buffers, which is how animated
+    /// vertex data reuses the base mapping.
     void
-    WeldMesh(HydraPassthroughRenderData::MeshData* meshData);
+    WeldMesh(HydraPassthroughRenderData::MeshData* meshData,
+             VtIntArray* outputCorners = nullptr);
+
+    /// result[i] = array[indices[i]]. Empty if value is not an array or an
+    /// index is out of range.
+    VtValue
+    GatherElements(const VtValue& value, const VtIntArray& indices);
 
 } // namespace HydraPassthroughMeshPackagingUtil
 

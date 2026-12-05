@@ -9,6 +9,10 @@
 #include "pxr/base/tf/diagnosticLite.h"
 #include "pxr/imaging/hd/camera.h"
 #include "pxr/imaging/hd/vtBufferSource.h"
+#include "pxr/imaging/hd/primvarsSchema.h"
+#include "pxr/imaging/hd/extComputationPrimvarsSchema.h"
+#include "pxr/base/tf/hash.h"
+#include "pxr/base/tf/stringUtils.h"
 
 #include "pxr/base/vt/value.h"
 #include "pxr/base/tf/staticTokens.h"
@@ -534,6 +538,57 @@ HydraPassthroughRenderData::CopyPrimvarBufferSource(
     }
 }
 
+namespace {
+
+// Bump when the extracted vertex layout changes in a way the inputs to the
+// hash below don't capture.
+constexpr int _mappingFormatVersion = 1;
+
+std::string
+_ComputeMappingHash(const char *mode,
+                    const HydraPassthroughRenderData::MeshData &mesh)
+{
+    const size_t h = TfHash::Combine(
+        std::string(mode),
+        mesh.faceVertexIndices,
+        mesh.outputCorners,
+        mesh.points.GetArraySize(),
+        mesh.vertexAnimated,
+        _mappingFormatVersion);
+    return TfStringPrintf("%s-%016zx", mode, h);
+}
+
+bool
+_IsVertexAnimated(const HydraPassthroughRenderData::MeshData &mesh,
+                  const HdDataSourceLocatorSet &timeVarying)
+{
+    if (timeVarying.IsEmpty()) {
+        return false;
+    }
+    static const HdDataSourceLocator points =
+        HdPrimvarsSchema::GetPointsLocator();
+    static const HdDataSourceLocator normals =
+        HdPrimvarsSchema::GetDefaultLocator().Append(HdTokens->normals);
+    if (timeVarying.Intersects(points) || timeVarying.Intersects(normals) ||
+        timeVarying.Intersects(
+            HdExtComputationPrimvarsSchema::GetDefaultLocator())) {
+        return true;
+    }
+    for (const auto &pv : mesh.primvars) {
+        if (pv.second.interpolation == HdInterpolationConstant ||
+            pv.second.interpolation == HdInterpolationInstance) {
+            continue;
+        }
+        if (timeVarying.Intersects(
+                HdPrimvarsSchema::GetDefaultLocator().Append(pv.first))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // anonymous namespace
+
 HydraPassthroughRenderData::RenderData
 HydraPassthroughRenderData::ExtractRenderDataCopy() const {
     RenderData renderData;
@@ -572,6 +627,20 @@ HydraPassthroughRenderData::ExtractRenderDataCopy() const {
             meshData.instancePrimvars.erase(name);
         }
     }
+
+    {
+        const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
+        for (auto& meshEntry : renderData.meshes) {
+            auto it = _timeVaryingLocators.find(meshEntry.first);
+            meshEntry.second.vertexAnimated =
+                it != _timeVaryingLocators.end() &&
+                _IsVertexAnimated(meshEntry.second, it->second);
+        }
+    }
+    for (auto& meshEntry : renderData.meshes) {
+        meshEntry.second.mappingHash =
+            _ComputeMappingHash("raw", meshEntry.second);
+    }
     return renderData;
 }
 
@@ -580,6 +649,8 @@ HydraPassthroughRenderData::ExtractDeindexedRenderDataCopy() const {
     RenderData renderData = ExtractRenderDataCopy();
     for (auto& meshEntry : renderData.meshes) {
         PackagingUtil::DeindexMesh(&meshEntry.second);
+        meshEntry.second.mappingHash =
+            _ComputeMappingHash("deindexed", meshEntry.second);
     }
     return renderData;
 }
@@ -588,7 +659,14 @@ HydraPassthroughRenderData::RenderData
 HydraPassthroughRenderData::ExtractWeldedRenderDataCopy() const {
     RenderData renderData = ExtractRenderDataCopy();
     for (auto& meshEntry : renderData.meshes) {
-        PackagingUtil::WeldMesh(&meshEntry.second);
+        MeshData &mesh = meshEntry.second;
+        if (mesh.vertexAnimated) {
+            // See MeshData::vertexAnimated.
+            PackagingUtil::DeindexMesh(&mesh);
+        } else {
+            PackagingUtil::WeldMesh(&mesh, &mesh.outputCorners);
+        }
+        mesh.mappingHash = _ComputeMappingHash("welded", mesh);
     }
     return renderData;
 }
@@ -883,6 +961,14 @@ HydraPassthroughRenderData::MarkTopologyChanged(const SdfPath& id)
     return _topologyChanged.insert(id).second;
 }
 
+void
+HydraPassthroughRenderData::SetTimeVaryingLocators(
+    std::map<SdfPath, HdDataSourceLocatorSet> &&locators)
+{
+    const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
+    _timeVaryingLocators = std::move(locators);
+}
+
 SdfPathVector
 HydraPassthroughRenderData::GetTopologyChangedIds() const
 {
@@ -996,11 +1082,16 @@ _LightFields()
 
 #undef _FIELD
 
-// Accumulates one track per property for one object.
+// Accumulates one track per property for one object, then applies the
+// dedupe rule against the base values (see AnimationTrack).
 class _TrackBuilder {
 public:
     _TrackBuilder(const SdfPath &id, const std::vector<double> &frames)
         : _id(id), _frames(frames) {}
+
+    void SetBase(const TfToken &property, const VtValue &v) {
+        _base[property] = v;
+    }
 
     void Add(size_t frameIndex, const TfToken &property, const VtValue &v) {
         auto &values = _values[property];
@@ -1010,19 +1101,38 @@ public:
 
     void Emit(std::vector<_RD::AnimationTrack> *out) {
         for (auto &entry : _values) {
+            std::vector<VtValue> &values = entry.second;
+            const bool constant = std::all_of(
+                values.begin(), values.end(),
+                [&](const VtValue &v) { return v == values.front(); });
+
             _RD::AnimationTrack track;
             track.id = _id;
             track.property = entry.first;
-            track.frames = _frames;
-            track.values = std::move(entry.second);
-            VtValue first;
-            for (const VtValue &v : track.values) {
-                if (!v.IsEmpty()) {
-                    first = v;
-                    break;
+            if (constant) {
+                auto baseIt = _base.find(entry.first);
+                if (baseIt != _base.end() && baseIt->second == values.front()) {
+                    // Nothing to tell the client.
+                    continue;
                 }
+                // Constant within the range but not the base value: one
+                // held sample, so the client doesn't keep showing the base.
+                track.frames = {_frames.front()};
+                track.values = {values.front()};
+                track.interpolation = _animTokens->step;
+            } else {
+                track.frames = _frames;
+                track.values = std::move(values);
+                VtValue first;
+                for (const VtValue &v : track.values) {
+                    if (!v.IsEmpty()) {
+                        first = v;
+                        break;
+                    }
+                }
+                track.interpolation =
+                    _InterpolationFor(track.property, first);
             }
-            track.interpolation = _InterpolationFor(track.property, first);
             out->push_back(std::move(track));
         }
     }
@@ -1031,7 +1141,34 @@ private:
     SdfPath _id;
     const std::vector<double> &_frames;
     std::map<TfToken, std::vector<VtValue>> _values;
+    std::map<TfToken, VtValue> _base;
 };
+
+// Brings a raw mesh into an extraction mode's layout, reusing the base
+// mesh's mapping (outputCorners) for the welded layout.
+void
+_ExpandMesh(_RD::MeshData *mesh, bool deindex, const VtIntArray &corners)
+{
+    PackagingUtil::BuildDrawGroups(mesh);
+    if (!deindex) {
+        return;
+    }
+    PackagingUtil::DeindexMesh(mesh);
+    if (corners.empty()) {
+        return;
+    }
+    const size_t numCorners = mesh->faceVertexIndices.size();
+    if (mesh->points.GetArraySize() == numCorners) {
+        mesh->points = PackagingUtil::GatherElements(mesh->points, corners);
+    }
+    for (auto &pv : mesh->primvars) {
+        if (pv.second.interpolation != HdInterpolationConstant &&
+            pv.second.data.GetArraySize() == numCorners) {
+            pv.second.data =
+                PackagingUtil::GatherElements(pv.second.data, corners);
+        }
+    }
+}
 
 } // anonymous namespace
 
@@ -1039,14 +1176,16 @@ HydraPassthroughRenderData::AnimationData
 HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
 {
     AnimationData out;
-    if (mode != _animTokens->raw && mode != _animTokens->deindexed) {
+    static const TfToken welded("welded");
+    if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
+        mode != welded) {
         TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
                         mode.GetText());
         return out;
     }
-    const bool deindex = mode == _animTokens->deindexed;
 
-    // Snapshot the recorded samples and the base data they apply to.
+    // Snapshot the recorded samples, and the base data they apply to in
+    // the requested layout (welded base meshes provide their mapping).
     std::vector<_FrameSamples> frames;
     std::set<SdfPath> topologyChanged;
     {
@@ -1054,20 +1193,20 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         frames = _frames;
         topologyChanged = _topologyChanged;
     }
-    RenderData base;
-    {
-        const std::lock_guard<std::mutex> lock1(_meshMutex);
-        const std::lock_guard<std::mutex> lock2(_cameraMutex);
-        const std::lock_guard<std::mutex> lock3(_lightMutex);
-        const std::lock_guard<std::mutex> lock4(_materialMutex);
-        base = _renderData;
-    }
+    // Raw base for overlaying samples, extracted base for the layout.
+    const RenderData base = ExtractRenderDataCopy();
+    const RenderData layout =
+        mode == welded ? ExtractWeldedRenderDataCopy() : base;
+    const bool deindex = mode != _animTokens->raw;
 
     for (const _FrameSamples &frame : frames) {
         out.frames.push_back(frame.time);
     }
     out.topologyChangedIds.assign(topologyChanged.begin(),
                                   topologyChanged.end());
+    if (frames.empty()) {
+        return out;
+    }
 
     // Objects in sorted order so output order doesn't depend on hash maps.
     std::set<SdfPath> meshIds, cameraIds, lightIds, materialIds;
@@ -1087,6 +1226,22 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         if (baseIt == base.meshes.end()) {
             continue;
         }
+        // The base copy went through BuildDrawGroups; overlay onto the
+        // raw entry so the expansion below runs exactly once.
+        MeshData raw;
+        {
+            const std::lock_guard<std::mutex> lock(_meshMutex);
+            auto rawIt = _renderData.meshes.find(id);
+            if (rawIt == _renderData.meshes.end()) continue;
+            raw = rawIt->second;
+        }
+        VtIntArray corners;
+        if (mode == welded) {
+            auto layoutIt = layout.meshes.find(id);
+            if (layoutIt != layout.meshes.end()) {
+                corners = layoutIt->second.outputCorners;
+            }
+        }
         const bool holdVertexData = topologyChanged.count(id) > 0;
 
         std::set<TfToken> fields;
@@ -1101,10 +1256,8 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         // A refined mesh can carry both authored normals and computed
         // smoothNormals. Both map to the "normals" property; authored
         // normals win, as in the base render the client draws with them.
-        const bool authoredNormals =
-            fields.count(_animTokens->normals) ||
-            baseIt->second.primvars.count(_animTokens->normals);
-        if (authoredNormals) {
+        if (fields.count(_animTokens->normals) ||
+            raw.primvars.count(_animTokens->normals)) {
             fields.erase(_animTokens->smoothNormals);
         }
         if (fields.empty()) {
@@ -1114,9 +1267,47 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             fields.begin(), fields.end(), _IsVertexField);
 
         _TrackBuilder builder(id, out.frames);
-        MeshData state = baseIt->second;
+        MeshData state = raw;
         MeshData expanded;
-        bool haveExpanded = false;
+
+        auto addOutputs = [&](const MeshData &st, const MeshData &ex,
+                              auto &&add) {
+            for (const TfToken &f : fields) {
+                if (f == _animTokens->transform) {
+                    add(f, VtValue(st.transform));
+                } else if (f == _animTokens->visibility) {
+                    add(f, VtValue(st.visible));
+                } else if (f == _animTokens->instance) {
+                    add(_animTokens->instanceTransforms,
+                        VtValue(st.instanceTransforms));
+                    add(_animTokens->instanceIndices,
+                        VtValue(st.instanceIndices));
+                    // Per-instance primvars, minus those shadowed by the
+                    // mesh's own primvars (see ExtractRenderDataCopy).
+                    for (const auto &pv : st.instancePrimvars) {
+                        if (st.primvars.count(pv.first)) continue;
+                        add(TfToken("instancePrimvars:" +
+                                    pv.first.GetString()),
+                            pv.second.data);
+                    }
+                } else if (f == _animTokens->points) {
+                    add(f, ex.points);
+                } else {
+                    auto pv = ex.primvars.find(f);
+                    add(_PropertyForField(f),
+                        pv != ex.primvars.end() ? pv->second.data : VtValue());
+                }
+            }
+        };
+
+        // Base values, for the dedupe rule.
+        if (anyVertexField) {
+            expanded = state;
+            _ExpandMesh(&expanded, deindex, corners);
+        }
+        addOutputs(state, expanded, [&](const TfToken &p, const VtValue &v) {
+            builder.SetBase(p, v);
+        });
 
         for (size_t k = 0; k < frames.size(); ++k) {
             bool vertexChanged = false;
@@ -1145,46 +1336,16 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
                     }
                 }
             }
-
-            // Vertex data goes through the same extraction as the base
-            // mesh, so tracks match its layout.
-            if (anyVertexField && (vertexChanged || !haveExpanded)) {
+            // Vertex data goes through the base's extraction (and mapping),
+            // so tracks match its layout.
+            if (vertexChanged) {
                 expanded = state;
-                // Same steps as the base extraction for this mode.
-                PackagingUtil::BuildDrawGroups(&expanded);
-                if (deindex) {
-                    PackagingUtil::DeindexMesh(&expanded);
-                }
-                haveExpanded = true;
+                _ExpandMesh(&expanded, deindex, corners);
             }
-
-            for (const TfToken &f : fields) {
-                if (f == _animTokens->transform) {
-                    builder.Add(k, f, VtValue(state.transform));
-                } else if (f == _animTokens->visibility) {
-                    builder.Add(k, f, VtValue(state.visible));
-                } else if (f == _animTokens->instance) {
-                    builder.Add(k, _animTokens->instanceTransforms,
-                                VtValue(state.instanceTransforms));
-                    builder.Add(k, _animTokens->instanceIndices,
-                                VtValue(state.instanceIndices));
-                    // Per-instance primvars, minus those shadowed by the
-                    // mesh's own primvars (see ExtractRenderDataCopy).
-                    for (const auto &pv : state.instancePrimvars) {
-                        if (state.primvars.count(pv.first)) continue;
-                        builder.Add(k, TfToken("instancePrimvars:" +
-                                               pv.first.GetString()),
-                                    pv.second.data);
-                    }
-                } else if (f == _animTokens->points) {
-                    builder.Add(k, f, expanded.points);
-                } else {
-                    auto pv = expanded.primvars.find(f);
-                    builder.Add(k, _PropertyForField(f),
-                                pv != expanded.primvars.end() ?
-                                pv->second.data : VtValue());
-                }
-            }
+            addOutputs(state, expanded,
+                       [&](const TfToken &p, const VtValue &v) {
+                           builder.Add(k, p, v);
+                       });
         }
         builder.Emit(&out.tracks);
     }
@@ -1197,6 +1358,9 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             if (baseIt == baseMap->end()) continue;
             auto state = baseIt->second;
             _TrackBuilder builder(id, out.frames);
+            for (const auto &field : table) {
+                builder.SetBase(field.first, field.second(state));
+            }
             for (size_t k = 0; k < frames.size(); ++k) {
                 const auto &samples = frames[k].*framesMember;
                 auto it = samples.find(id);
@@ -1221,6 +1385,9 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         if (baseIt == base.materials.end()) continue;
         MaterialData state = baseIt->second;
         _TrackBuilder builder(id, out.frames);
+        for (const HydraPassthroughMaterialParam &p : state.materialParams) {
+            builder.SetBase(TfToken("params:" + p.name), p.fallbackValue);
+        }
         for (size_t k = 0; k < frames.size(); ++k) {
             auto it = frames[k].materials.find(id);
             if (it != frames[k].materials.end()) {

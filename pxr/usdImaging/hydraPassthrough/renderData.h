@@ -8,6 +8,7 @@
 #include "pxr/usdImaging/hydraPassthrough/resourceRegistry.h"
 #include "pxr/usdImaging/hydraPassthrough/textureDescriptor.h"
 #include "pxr/imaging/hd/enums.h"
+#include "pxr/imaging/hd/dataSourceLocator.h"
 
 #include "pxr/usd/sdf/path.h"
 
@@ -151,6 +152,27 @@ public:
         // Per-material index buffer ranges; see DrawGroup. Populated only
         // in extracted copies, and only for meshes with geom subsets.
         std::vector<DrawGroup> drawGroups;
+
+        // Populated only in extracted copies.
+        //
+        // vertexAnimated: the mesh has time-varying vertex data (points,
+        // normals or non-constant primvars, including skinned points).
+        // Such meshes are never welded: a weld key built from base values
+        // could merge corners that diverge later, so the welded copy
+        // deindexes them instead.
+        //
+        // mappingHash: content hash of the vertex layout (extraction mode,
+        // index buffer, corner mapping, vertex count, format version).
+        // Animation tracks carry vertex data in this layout, so they only
+        // apply to a base mesh with the same hash; clients and caches
+        // should check it.
+        bool vertexAnimated{false};
+        std::string mappingHash;
+
+        // Extraction only, not wrapped: for each output vertex, the corner
+        // its values come from (see WeldMesh). Empty means one vertex per
+        // corner (deindexed) or the raw layout.
+        VtIntArray outputCorners;
 
         // Instancing. If instancerId is non-empty this mesh is an instancing
         // prototype and should be drawn once per entry in instanceTransforms.
@@ -415,7 +437,15 @@ public:
     ///
     /// interpolation is "step" for discrete values (visibility, instance
     /// indices, booleans, integers, tokens and strings) and "linear"
-    /// otherwise.
+    /// otherwise. Matrix-valued tracks (transform, instanceTransforms)
+    /// must not be interpolated element-wise: "linear" on a matrix means
+    /// decompose into translation, rotation and scale, lerp translation
+    /// and scale, and slerp rotation (shortest path).
+    ///
+    /// Tracks are dense over the recorded frames, except that a property
+    /// whose value is the same at every frame is either omitted (when it
+    /// equals the base value) or collapsed to one "step" sample at the
+    /// first frame (when it differs from the base).
     class AnimationTrack {
     public:
         SdfPath id;
@@ -464,6 +494,12 @@ public:
     void AddSceneGraphInstancer(const SdfPath& id,
                                 const SceneGraphInstancerData& instancerData);
 
+    /// Time-varying locators per prim (Hydra ids), as found by the render
+    /// manager's probe. Extraction uses them to keep meshes with animated
+    /// vertex data out of welding; see MeshData::vertexAnimated.
+    void SetTimeVaryingLocators(
+        std::map<SdfPath, HdDataSourceLocatorSet> &&locators);
+
     /// Animation recording.
     ///
     /// While recording, prim syncs and resource commits write the values
@@ -491,9 +527,10 @@ public:
     /// recording, sorted.
     SdfPathVector GetTopologyChangedIds() const;
 
-    /// Extract tracks for the recorded frames. mode is "raw" (vertex data
-    /// as synced, matching ExtractRenderDataCopy) or "deindexed" (matching
-    /// ExtractDeindexedRenderDataCopy).
+    /// Extract tracks for the recorded frames. mode is "raw", "deindexed"
+    /// or "welded": vertex data is in the layout of the matching
+    /// Extract*RenderDataCopy (welded tracks reuse the base mesh's weld
+    /// mapping; vertex-animated meshes are deindexed in both).
     AnimationData ExtractAnimationCopy(const TfToken& mode) const;
 
     /// Copy a potentially computed primvar source value into the render data.
@@ -603,6 +640,9 @@ private:
     bool _recording = false;
     std::vector<_FrameSamples> _frames;
     std::set<SdfPath> _topologyChanged;
+
+    mutable std::mutex _timeVaryingMutex;
+    std::map<SdfPath, HdDataSourceLocatorSet> _timeVaryingLocators;
 
     // Returns the current frame's samples; _recordingMutex must be held.
     _FrameSamples &_CurrentFrame();

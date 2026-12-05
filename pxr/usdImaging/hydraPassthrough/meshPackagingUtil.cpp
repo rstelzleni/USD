@@ -507,10 +507,14 @@ DeindexMesh(HydraPassthroughRenderData::MeshData* meshData)
 }
 
 void
-WeldMesh(HydraPassthroughRenderData::MeshData* meshData)
+WeldMesh(HydraPassthroughRenderData::MeshData* meshData,
+         VtIntArray* outputCorners)
 {
     const VtIntArray vertexIndices = meshData->faceVertexIndices;
     const size_t numCorners = vertexIndices.size();
+    if (outputCorners) {
+        outputCorners->clear();
+    }
     if (numCorners == 0) {
         return;
     }
@@ -677,6 +681,17 @@ WeldMesh(HydraPassthroughRenderData::MeshData* meshData)
 
     meshData->faceVertexIndices = newIndices;
     meshData->faceVaryingChannels.clear();
+
+    if (outputCorners) {
+        outputCorners->assign(representativeCorners.begin(),
+                              representativeCorners.end());
+    }
+}
+
+VtValue
+GatherElements(const VtValue& value, const VtIntArray& indices)
+{
+    return _GatherElements(value, indices);
 }
 
 } // namespace HydraPassthroughMeshPackagingUtil

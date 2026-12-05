@@ -1,6 +1,8 @@
 #include "renderManager.h"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 #include "mesh.h"
 
 #include "instancer.h"
@@ -9,6 +11,8 @@
 #include "pxr/usdImaging/usdImaging/stageSceneIndex.h"
 
 #include "pxr/imaging/hd/mergingSceneIndex.h"
+#include "pxr/imaging/hd/sceneIndexObserver.h"
+#include "pxr/base/tf/getenv.h"
 #include "pxr/imaging/hd/rendererPluginRegistry.h"
 #include "pxr/imaging/hd/rprim.h"
 #include "pxr/imaging/hd/tokens.h"
@@ -58,6 +62,26 @@ SdfPath HdPassthroughRenderManager::GetSceneDelegateId() {
 }
 
 namespace {
+
+// Collects dirtied locators from a scene index.
+class _DirtyCollector final : public HdSceneIndexObserver {
+public:
+    void PrimsAdded(const HdSceneIndexBase &,
+                    const AddedPrimEntries &) override {}
+    void PrimsRemoved(const HdSceneIndexBase &,
+                      const RemovedPrimEntries &) override {}
+    void PrimsRenamed(const HdSceneIndexBase &,
+                      const RenamedPrimEntries &) override {}
+    void PrimsDirtied(const HdSceneIndexBase &,
+                      const DirtiedPrimEntries &entries) override {
+        for (const DirtiedPrimEntry &entry : entries) {
+            dirtied[entry.primPath].insert(entry.dirtyLocators);
+        }
+    }
+
+    std::map<SdfPath, HdDataSourceLocatorSet> dirtied;
+};
+
 const SdfPath &
 _RenderTaskPrefix()
 {
@@ -151,6 +175,14 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage,
     _engine->Execute(_renderIndex.get(),
                      _taskControllerSceneIndex->GetRenderingTaskPaths());
 
+    // Once per stage, find which data is time-varying, so that extraction
+    // can keep meshes with animated vertex data out of welding no matter
+    // which frames are rendered later.
+    if (_probedStage != UsdStagePtr(stage)) {
+        _ProbeTimeVaryingData(time);
+        _probedStage = stage;
+    }
+
     // Native instance origins are not visible to the render delegate (they
     // are not rprims), so gather them from the scene index here.
     HydraPassthroughInstancer::PopulateInstancerOrigins(
@@ -177,15 +209,24 @@ void HdPassthroughRenderManager::RenderAnimation(
     }
 
     HydraPassthroughRenderDataRefPtr renderData = GetRenderData();
-    // Same sample count rule as the time codes a client would request.
+    // start, start + stride, ..., and always end itself: every track's
+    // frames include the request's endpoints, so adjacent ranges can be
+    // interpolated across the seam.
     const size_t count =
         static_cast<size_t>(std::floor((end - start) / stride + 1e-9)) + 1;
+    std::vector<double> times;
+    times.reserve(count + 1);
+    for (size_t k = 0; k < count; ++k) {
+        times.push_back(start + k * stride);
+    }
+    if (end - times.back() > 1e-9 * std::max(1.0, std::abs(end))) {
+        times.push_back(end);
+    }
 
     renderData->BeginRecording();
     {
         TF_PY_ALLOW_THREADS_IN_SCOPE();
-        for (size_t k = 0; k < count; ++k) {
-            const double time = start + k * stride;
+        for (const double time : times) {
             renderData->BeginFrame(time);
             _stageSceneIndex->SetTime(UsdTimeCode(time));
             _engine->Execute(_renderIndex.get(),
@@ -199,6 +240,38 @@ void HdPassthroughRenderManager::RenderAnimation(
                 "Time-varying topology is not supported; holding its base "
                 "topology and vertex data.", id.GetText());
     }
+}
+
+void HdPassthroughRenderManager::_ProbeTimeVaryingData(UsdTimeCode time)
+{
+    // The stage scene index dirties exactly its time-varying data sources
+    // when the time changes, whatever the new time is, and only those it
+    // has populated, which the sync above did. So moving to another time
+    // and back, without syncing, reports the time-varying locators of
+    // every prim. The prims stay dirty; the next sync re-reads them at
+    // `time`, which gives the values already published.
+    const UsdTimeCode probe = time.IsNumeric() ?
+        UsdTimeCode(time.GetValue() + 1.0) : UsdTimeCode(0.0);
+
+    HdSceneIndexBaseRefPtr terminal = _renderIndex->GetTerminalSceneIndex();
+    _DirtyCollector collector;
+    terminal->AddObserver(HdSceneIndexObserverPtr(&collector));
+    _stageSceneIndex->SetTime(probe);
+    _stageSceneIndex->SetTime(time);
+    terminal->RemoveObserver(HdSceneIndexObserverPtr(&collector));
+
+    std::map<SdfPath, HdDataSourceLocatorSet> timeVarying;
+    for (auto &entry : collector.dirtied) {
+        timeVarying[entry.first] = entry.second;
+        if (TfGetenvBool("HDPT_DEBUG_PROBE", false)) {
+            std::string locs;
+            for (const HdDataSourceLocator &l : entry.second) {
+                locs += " " + l.GetString();
+            }
+            printf("probe %s:%s\n", entry.first.GetText(), locs.c_str());
+        }
+    }
+    GetRenderData()->SetTimeVaryingLocators(std::move(timeVarying));
 }
 
 std::map<std::string, size_t>

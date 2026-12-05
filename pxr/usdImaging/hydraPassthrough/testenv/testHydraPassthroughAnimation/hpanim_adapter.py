@@ -30,7 +30,7 @@ Track = collections.namedtuple(
 MODES = ('welded', 'deindexed')
 
 # Render data extraction mode -> animation extraction mode.
-_ANIM_MODES = {'deindexed': 'deindexed'}
+_ANIM_MODES = {'deindexed': 'deindexed', 'welded': 'welded'}
 
 
 def _settings(refine_level):
@@ -96,7 +96,9 @@ def render_animation(stage, start, end, stride, refine_level=0,
 def mapping_hashes(render_data):
     """{hydraId: str} corner-to-vertex mapping / topology hash per mesh,
     as published with the render data (stage 2)."""
-    raise NotImplementedError('mapping hash not implemented')
+    return {m.id: m.mappingHash for m in
+            (render_data.GetMeshByIndex(i)
+             for i in range(render_data.GetMeshCount()))}
 
 
 def debug_counts(stage, renders, refine_level=0):

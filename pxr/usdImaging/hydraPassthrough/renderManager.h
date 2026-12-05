@@ -53,8 +53,9 @@ public:
     void Render(const UsdStageRefPtr& stage, UsdTimeCode time);
 
     // Render the base (as Render(stage)), then record animation for the
-    // time codes start, start + stride, ... up to end (inclusive when it
-    // falls on the stride). Each frame re-syncs only time-varying data.
+    // time codes start, start + stride, ... and end (always included, even
+    // when the stride does not land on it, so tracks carry both endpoints).
+    // Each frame re-syncs only time-varying data.
     // The render data keeps the base render; the recorded frames are read
     // with HydraPassthroughRenderData::ExtractAnimationCopy. Meshes with
     // time-varying topology get a warning and hold their base topology.
@@ -83,6 +84,10 @@ private:
 
     bool _SetRendererPlugin(const TfToken& id);
     bool _CreateRenderTasks();
+    void _ProbeTimeVaryingData(UsdTimeCode time);
+
+    // The stage whose time-varying data was last probed; see Render.
+    UsdStagePtr _probedStage;
 
     SdfPath _sceneDelegateId;
     UsdImagingStageSceneIndexRefPtr _stageSceneIndex;
