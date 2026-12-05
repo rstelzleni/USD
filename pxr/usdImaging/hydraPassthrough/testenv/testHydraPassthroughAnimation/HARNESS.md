@@ -100,10 +100,14 @@ Not committed (licence). Used when present, with a visible
 - `HDPT_ANIM_EXTRA_ASSETS` → optional colon-separated list of extra
   `.usd*` files. Empty by default; a hook for trying real-world assets.
 
-External assets are requested over their own authored range at stride
-1, at stride 4, and as two halves, and get I1, I4, I5, I6, I7
-(canonical time) and I10. Not I2 (the oracle's skinning comparison only
-covers skeletons sharing the mesh's space) and not I7 baseline.
+External assets are requested at stride 1 over the first 30 frames of
+their authored range (`EXTERNAL_WINDOW`) and as the two halves of that
+window, and at stride 4 over the whole range. Each external asset is
+checked on its own and its cached renders are freed before the next one,
+which keeps HumanFemale near 28 GiB peak and ~2.5 minutes. They get
+I1, I4, I5, I6, I7 (canonical time) and I10. Not I2 (the oracle's
+skinning comparison only covers skeletons sharing the mesh's space) and
+not I7 baseline.
 
 In the experiment container the Pixar examples live at
 `/data/pixar/UsdSkelExamples`.

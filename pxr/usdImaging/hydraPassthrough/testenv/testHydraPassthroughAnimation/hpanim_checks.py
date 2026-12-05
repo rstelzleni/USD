@@ -3,6 +3,7 @@
 #
 # The checks (I0-I10), which ones each stage requires, and the runner.
 
+import gc
 import glob
 import math
 import os
@@ -31,6 +32,12 @@ REPORT_ONLY = {'I8report', 'I10'}
 FAILING = ('FAIL', 'ERROR', 'NOTIMPL')
 MAX_MESSAGES = 6
 
+# External (production-size) assets: the every-frame requests cover at
+# most this many frames from the start; a stride-4 request still covers
+# the whole range. Bounds harness memory and time (each cached frame of
+# HumanFemale is ~250 MiB of plain Python values).
+EXTERNAL_WINDOW = 30
+
 
 # ---------------------------------------------------------------------------
 # assets
@@ -46,9 +53,10 @@ class Asset:
         self.info = info
         if external:
             s, e = stage.GetStartTimeCode(), stage.GetEndTimeCode()
-            mid = math.floor((s + e) / 2.0)
-            self.requests = [(s, e, 1.0), (s, e, 4.0),
-                             (s, mid, 1.0), (mid + 1, e, 1.0)]
+            w = min(e, s + EXTERNAL_WINDOW - 1)
+            mid = math.floor((s + w) / 2.0)
+            self.requests = [(s, w, 1.0), (s, e, 4.0),
+                             (s, mid, 1.0), (mid + 1, w, 1.0)]
         else:
             self.requests = [tuple(float(c) for c in r)
                              for r in info['requests']]
@@ -186,6 +194,12 @@ class Renderer:
             self.timings[(asset.name, 'frames')] += _time.time() - t0
             self._frames[key] = snapshot(rd)
         return self._frames[key]
+
+    def drop(self, asset):
+        """Free everything cached for an asset (timings are kept)."""
+        for cache in (self._frames, self._bases, self._anims):
+            for key in [k for k in cache if k[0] == asset.path]:
+                del cache[key]
 
     def anim(self, asset, req, mode=None):
         """(base Snapshot, [MappedTrack], stderr text, base rd)."""
@@ -796,9 +810,7 @@ class Harness:
         self._run('H0', 'harness', units)
         self._run('H0', 'harness', mutations)
 
-    def run(self):
-        self.check_H0()
-        self.check_I0()
+    def _asset_checks(self):
         self.check_I7()
         self.check_I2_frames()
         if self.stage_num >= 1:
@@ -808,8 +820,34 @@ class Harness:
         if self.stage_num >= 2:
             self.check_I4()
             self.check_I6()
+
+    def run(self):
+        # The caches hold millions of acyclic tuples; with the cyclic GC on,
+        # every full collection rescans them all (9x slower on HumanFemale).
+        # Collect explicitly after each external asset instead.
+        gc.disable()
+        try:
+            self._run_all()
+        finally:
+            gc.enable()
         self.report_I10()
         return self.report()
+
+    def _run_all(self):
+        self.check_H0()
+        self.check_I0()
+        # Internal assets together, then each external asset on its own,
+        # freeing its cached renders before the next one.
+        everything = self.assets
+        external = [a for a in everything if a.external]
+        self.assets = [a for a in everything if not a.external]
+        self._asset_checks()
+        for asset in external:
+            self.assets = [asset]
+            self._asset_checks()
+            self.r.drop(asset)
+            gc.collect()
+        self.assets = everything
 
     def report(self):
         out = sys.stdout

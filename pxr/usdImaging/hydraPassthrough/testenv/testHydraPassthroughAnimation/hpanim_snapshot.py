@@ -58,6 +58,18 @@ def plain(v):
     if isinstance(v, Sdf.Path):
         return str(v)
     name = type(v).__name__
+    if name in ('FloatArray', 'DoubleArray', 'IntArray'):
+        try:
+            return memoryview(v).tolist()
+        except (TypeError, ValueError):
+            pass
+    if name.startswith('Vec') and name[-6:] in ('fArray', 'dArray'):
+        # Fast path through the buffer protocol; the same values as the
+        # general path (float/double components become Python floats).
+        try:
+            return [tuple(e) for e in memoryview(v).tolist()]
+        except (TypeError, ValueError):
+            pass
     if name.endswith('Array') or isinstance(v, list):
         return [plain(e) for e in v]
     if isinstance(v, Gf.Quatf) or isinstance(v, Gf.Quatd) or \
@@ -80,6 +92,9 @@ def _is_matrix(v):
 
 def close(a, b, rtol=1e-5, atol=1e-6, matrix_atol=1e-4):
     """Recursive comparison with the HARNESS.md tolerances."""
+    if type(a) is type(b) and type(a) in (list, tuple) and a == b:
+        # Fast path: exactly equal sequences are within any tolerance.
+        return True
     if _is_matrix(a) or _is_matrix(b):
         if not (_is_matrix(a) and _is_matrix(b)):
             return False
