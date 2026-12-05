@@ -445,7 +445,10 @@ public:
     /// Tracks are dense over the recorded frames, except that a property
     /// whose value is the same at every frame is either omitted (when it
     /// equals the base value) or collapsed to one "step" sample at the
-    /// first frame (when it differs from the base).
+    /// first frame (when it differs from the base). "The same" allows a
+    /// relative 1e-5 / absolute 1e-6 difference per floating-point
+    /// component (re-evaluation rounding noise); other values and NaN
+    /// compare exactly.
     class AnimationTrack {
     public:
         SdfPath id;

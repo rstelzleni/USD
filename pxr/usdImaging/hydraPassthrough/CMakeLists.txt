@@ -97,6 +97,7 @@ pxr_test_scripts(
     testenv/testHydraPassthroughSkinning.py
     testenv/testHydraPassthroughSubdivision.py
     testenv/testHydraPassthroughAnimation.py
+    testenv/testHydraPassthroughAnimationProbe.py
 )
 
 pxr_register_test(testHydraPassthroughCameraData
@@ -156,6 +157,12 @@ pxr_register_test(testHydraPassthroughInstancing
 pxr_register_test(testHydraPassthroughLightData
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughLightData"
+    EXPECTED_RETURN_CODE 0
+)
+
+pxr_register_test(testHydraPassthroughAnimationProbe
+    PYTHON
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughAnimationProbe"
     EXPECTED_RETURN_CODE 0
 )
 

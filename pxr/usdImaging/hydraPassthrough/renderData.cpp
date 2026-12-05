@@ -14,10 +14,19 @@
 #include "pxr/base/tf/hash.h"
 #include "pxr/base/tf/stringUtils.h"
 
+#include "pxr/base/gf/matrix4d.h"
+#include "pxr/base/gf/matrix4f.h"
+#include "pxr/base/gf/vec2d.h"
+#include "pxr/base/gf/vec2f.h"
+#include "pxr/base/gf/vec3d.h"
+#include "pxr/base/gf/vec3f.h"
+#include "pxr/base/gf/vec4d.h"
+#include "pxr/base/gf/vec4f.h"
 #include "pxr/base/vt/value.h"
 #include "pxr/base/tf/staticTokens.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <numeric>
 
@@ -1082,6 +1091,94 @@ _LightFields()
 
 #undef _FIELD
 
+// Dedupe equality. Floating-point data compares within a relative 1e-5 /
+// absolute 1e-6 tolerance: re-evaluating unchanged data at another time
+// (skinning, transform composition) differs from the base by a few ulps,
+// and a track of rounding noise is not animation. Everything else, and
+// any NaN, compares exactly.
+constexpr double _dedupeRtol = 1e-5;
+constexpr double _dedupeAtol = 1e-6;
+
+template <class S>
+bool
+_CloseComponents(const S *a, const S *b, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        const double x = a[i], y = b[i];
+        if (x == y) continue;
+        if (!(std::abs(x - y) <=
+              std::max(_dedupeAtol,
+                       _dedupeRtol * std::max(std::abs(x), std::abs(y))))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <class T> struct _Components;
+#define _SCALAR_COMPONENTS(T)                                              \
+    template <> struct _Components<T> {                                    \
+        static const T *Data(const T &v) { return &v; }                    \
+        static constexpr size_t size = 1;                                  \
+    };
+#define _GF_COMPONENTS(T, N)                                               \
+    template <> struct _Components<T> {                                    \
+        static const auto *Data(const T &v) { return v.data(); }           \
+        static constexpr size_t size = N;                                  \
+    };
+_SCALAR_COMPONENTS(float)
+_SCALAR_COMPONENTS(double)
+_GF_COMPONENTS(GfVec2f, 2) _GF_COMPONENTS(GfVec3f, 3) _GF_COMPONENTS(GfVec4f, 4)
+_GF_COMPONENTS(GfVec2d, 2) _GF_COMPONENTS(GfVec3d, 3) _GF_COMPONENTS(GfVec4d, 4)
+_GF_COMPONENTS(GfMatrix4f, 16) _GF_COMPONENTS(GfMatrix4d, 16)
+#undef _SCALAR_COMPONENTS
+#undef _GF_COMPONENTS
+
+template <class T>
+bool
+_CloseAs(const VtValue &a, const VtValue &b, bool *handled)
+{
+    using C = _Components<T>;
+    if (a.IsHolding<T>() && b.IsHolding<T>()) {
+        *handled = true;
+        return _CloseComponents(C::Data(a.UncheckedGet<T>()),
+                                C::Data(b.UncheckedGet<T>()), C::size);
+    }
+    if (a.IsHolding<VtArray<T>>() && b.IsHolding<VtArray<T>>()) {
+        *handled = true;
+        const VtArray<T> &x = a.UncheckedGet<VtArray<T>>();
+        const VtArray<T> &y = b.UncheckedGet<VtArray<T>>();
+        if (x.size() != y.size()) return false;
+        for (size_t i = 0; i < x.size(); ++i) {
+            if (!_CloseComponents(C::Data(x[i]), C::Data(y[i]), C::size)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool
+_DedupeEqual(const VtValue &a, const VtValue &b)
+{
+    if (a == b) return true;
+    bool handled = false;
+    bool close = false;
+    // Stops at the first type that matches.
+    (void)((close = _CloseAs<float>(a, b, &handled), handled) ||
+           (close = _CloseAs<double>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec2f>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec3f>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec4f>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec2d>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec3d>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfVec4d>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfMatrix4f>(a, b, &handled), handled) ||
+           (close = _CloseAs<GfMatrix4d>(a, b, &handled), handled));
+    return handled && close;
+}
+
 // Accumulates one track per property for one object, then applies the
 // dedupe rule against the base values (see AnimationTrack).
 class _TrackBuilder {
@@ -1102,19 +1199,30 @@ public:
     void Emit(std::vector<_RD::AnimationTrack> *out) {
         for (auto &entry : _values) {
             std::vector<VtValue> &values = entry.second;
-            const bool constant = std::all_of(
-                values.begin(), values.end(),
-                [&](const VtValue &v) { return v == values.front(); });
+            auto baseIt = _base.find(entry.first);
+            if (baseIt != _base.end() &&
+                std::all_of(values.begin(), values.end(),
+                            [&](const VtValue &v) {
+                                return _DedupeEqual(v, baseIt->second);
+                            })) {
+                // Nothing to tell the client.
+                continue;
+            }
+            // Collapse to one held sample only when that sample differs
+            // from the base: a held value within tolerance of the base
+            // would read as "unchanged" while other frames are not.
+            const bool constant =
+                (baseIt == _base.end() ||
+                 !_DedupeEqual(values.front(), baseIt->second)) &&
+                std::all_of(values.begin(), values.end(),
+                            [&](const VtValue &v) {
+                                return _DedupeEqual(v, values.front());
+                            });
 
             _RD::AnimationTrack track;
             track.id = _id;
             track.property = entry.first;
             if (constant) {
-                auto baseIt = _base.find(entry.first);
-                if (baseIt != _base.end() && baseIt->second == values.front()) {
-                    // Nothing to tell the client.
-                    continue;
-                }
                 // Constant within the range but not the base value: one
                 // held sample, so the client doesn't keep showing the base.
                 track.frames = {_frames.front()};
@@ -1145,29 +1253,48 @@ private:
 };
 
 // Brings a raw mesh into an extraction mode's layout, reusing the base
-// mesh's mapping (outputCorners) for the welded layout.
-void
-_ExpandMesh(_RD::MeshData *mesh, bool deindex, const VtIntArray &corners)
+// mesh's mapping for the welded layout: `corners` holds each welded
+// vertex's representative corner, `cornerToVertex` each corner's welded
+// vertex. Returns false when the frame's values differ between corners
+// that the base welded together: the mesh's vertex data changed in a way
+// the time-varying probe did not predict, so the welded layout can't
+// represent it exactly.
+bool
+_ExpandMesh(_RD::MeshData *mesh, bool deindex, const VtIntArray &corners,
+            const VtIntArray &cornerToVertex)
 {
     PackagingUtil::BuildDrawGroups(mesh);
     if (!deindex) {
-        return;
+        return true;
     }
     PackagingUtil::DeindexMesh(mesh);
     if (corners.empty()) {
-        return;
+        return true;
     }
     const size_t numCorners = mesh->faceVertexIndices.size();
+    const bool canVerify = cornerToVertex.size() == numCorners;
+    bool consistent = true;
+    auto weld = [&](VtValue *value) {
+        VtValue welded = PackagingUtil::GatherElements(*value, corners);
+        if (canVerify && consistent &&
+            PackagingUtil::GatherElements(welded, cornerToVertex) != *value) {
+            consistent = false;
+        }
+        *value = std::move(welded);
+    };
     if (mesh->points.GetArraySize() == numCorners) {
-        mesh->points = PackagingUtil::GatherElements(mesh->points, corners);
+        weld(&mesh->points);
     }
     for (auto &pv : mesh->primvars) {
+        // Same columns WeldMesh remaps: per-corner data, not constant or
+        // per-instance.
         if (pv.second.interpolation != HdInterpolationConstant &&
+            pv.second.interpolation != HdInterpolationInstance &&
             pv.second.data.GetArraySize() == numCorners) {
-            pv.second.data =
-                PackagingUtil::GatherElements(pv.second.data, corners);
+            weld(&pv.second.data);
         }
     }
+    return consistent;
 }
 
 } // anonymous namespace
@@ -1235,13 +1362,15 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             if (rawIt == _renderData.meshes.end()) continue;
             raw = rawIt->second;
         }
-        VtIntArray corners;
+        VtIntArray corners, cornerToVertex;
         if (mode == welded) {
             auto layoutIt = layout.meshes.find(id);
             if (layoutIt != layout.meshes.end()) {
                 corners = layoutIt->second.outputCorners;
+                cornerToVertex = layoutIt->second.faceVertexIndices;
             }
         }
+        bool weldConsistent = true;
         const bool holdVertexData = topologyChanged.count(id) > 0;
 
         std::set<TfToken> fields;
@@ -1303,7 +1432,7 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         // Base values, for the dedupe rule.
         if (anyVertexField) {
             expanded = state;
-            _ExpandMesh(&expanded, deindex, corners);
+            _ExpandMesh(&expanded, deindex, corners, cornerToVertex);
         }
         addOutputs(state, expanded, [&](const TfToken &p, const VtValue &v) {
             builder.SetBase(p, v);
@@ -1340,12 +1469,20 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             // so tracks match its layout.
             if (vertexChanged) {
                 expanded = state;
-                _ExpandMesh(&expanded, deindex, corners);
+                weldConsistent &=
+                    _ExpandMesh(&expanded, deindex, corners, cornerToVertex);
             }
             addOutputs(state, expanded,
                        [&](const TfToken &p, const VtValue &v) {
                            builder.Add(k, p, v);
                        });
+        }
+        if (!weldConsistent) {
+            TF_WARN("HydraPassthrough: the vertex data of %s changes over "
+                    "time in a way the welded layout can't represent (it "
+                    "was not detected as time-varying before welding). "
+                    "Its welded animation tracks are approximate; use the "
+                    "deindexed mode for exact values.", id.GetText());
         }
         builder.Emit(&out.tracks);
     }

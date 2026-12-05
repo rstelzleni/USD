@@ -12,7 +12,6 @@
 
 #include "pxr/imaging/hd/mergingSceneIndex.h"
 #include "pxr/imaging/hd/sceneIndexObserver.h"
-#include "pxr/base/tf/getenv.h"
 #include "pxr/imaging/hd/rendererPluginRegistry.h"
 #include "pxr/imaging/hd/rprim.h"
 #include "pxr/imaging/hd/tokens.h"
@@ -250,27 +249,18 @@ void HdPassthroughRenderManager::_ProbeTimeVaryingData(UsdTimeCode time)
     // and back, without syncing, reports the time-varying locators of
     // every prim. The prims stay dirty; the next sync re-reads them at
     // `time`, which gives the values already published.
-    const UsdTimeCode probe = time.IsNumeric() ?
-        UsdTimeCode(time.GetValue() + 1.0) : UsdTimeCode(0.0);
-
     HdSceneIndexBaseRefPtr terminal = _renderIndex->GetTerminalSceneIndex();
     _DirtyCollector collector;
     terminal->AddObserver(HdSceneIndexObserverPtr(&collector));
-    _stageSceneIndex->SetTime(probe);
-    _stageSceneIndex->SetTime(time);
+    // Re-dirty every time dependency without moving the time (stepping to
+    // a probe time and back fails when the time has no distinct neighbour,
+    // e.g. EarliestTime, the canonical time of stages without a
+    // startTimeCode).
+    _stageSceneIndex->SetTime(time, /* forceDirtyingTimeDeps = */ true);
     terminal->RemoveObserver(HdSceneIndexObserverPtr(&collector));
 
-    std::map<SdfPath, HdDataSourceLocatorSet> timeVarying;
-    for (auto &entry : collector.dirtied) {
-        timeVarying[entry.first] = entry.second;
-        if (TfGetenvBool("HDPT_DEBUG_PROBE", false)) {
-            std::string locs;
-            for (const HdDataSourceLocator &l : entry.second) {
-                locs += " " + l.GetString();
-            }
-            printf("probe %s:%s\n", entry.first.GetText(), locs.c_str());
-        }
-    }
+    std::map<SdfPath, HdDataSourceLocatorSet> timeVarying(
+        collector.dirtied.begin(), collector.dirtied.end());
     GetRenderData()->SetTimeVaryingLocators(std::move(timeVarying));
 }
 
@@ -326,6 +316,8 @@ void HdPassthroughRenderManager::Cleanup()
 
     _renderIndex = nullptr;
     _renderDelegate = nullptr;
+    // The probe's results lived in the render delegate's render data.
+    _probedStage = UsdStagePtr();
 }
 
 HydraPassthroughRenderDataRefPtr HdPassthroughRenderManager::GetRenderData() const {
