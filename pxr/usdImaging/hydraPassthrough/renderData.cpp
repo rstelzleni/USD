@@ -172,10 +172,13 @@ HydraPassthroughRenderData::RenderData::GetSceneGraphInstancerByIndex(size_t ind
 void
 HydraPassthroughRenderData::AddMesh(
     const SdfPath& id,
-    const MeshData& meshData) {
+    const MeshData& meshData,
+    bool topologyChanged) {
     const std::lock_guard<std::mutex> lock(_meshMutex);
     auto it = _renderData.meshes.find(id);
-    if (it == _renderData.meshes.end()) {
+    if (it == _renderData.meshes.end() || topologyChanged) {
+        // New topology: the commit resends indices and primvars, and stale
+        // ones (removed primvars, fvar channels) must not survive.
         _renderData.meshes[id] = meshData;
         return;
     }
@@ -870,6 +873,12 @@ HydraPassthroughRenderData::_RecordPrimvar(
 bool
 HydraPassthroughRenderData::MarkTopologyChanged(const SdfPath& id)
 {
+    {
+        const std::lock_guard<std::mutex> lock(_meshMutex);
+        if (_renderData.meshes.find(id) == _renderData.meshes.end()) {
+            return false;
+        }
+    }
     const std::lock_guard<std::mutex> lock(_recordingMutex);
     return _topologyChanged.insert(id).second;
 }
@@ -1006,8 +1015,14 @@ public:
             track.property = entry.first;
             track.frames = _frames;
             track.values = std::move(entry.second);
-            track.interpolation =
-                _InterpolationFor(track.property, track.values.front());
+            VtValue first;
+            for (const VtValue &v : track.values) {
+                if (!v.IsEmpty()) {
+                    first = v;
+                    break;
+                }
+            }
+            track.interpolation = _InterpolationFor(track.property, first);
             out->push_back(std::move(track));
         }
     }
@@ -1083,6 +1098,15 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
                 fields.insert(f);
             }
         }
+        // A refined mesh can carry both authored normals and computed
+        // smoothNormals. Both map to the "normals" property; authored
+        // normals win, as in the base render the client draws with them.
+        const bool authoredNormals =
+            fields.count(_animTokens->normals) ||
+            baseIt->second.primvars.count(_animTokens->normals);
+        if (authoredNormals) {
+            fields.erase(_animTokens->smoothNormals);
+        }
         if (fields.empty()) {
             continue;
         }
@@ -1126,8 +1150,9 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             // mesh, so tracks match its layout.
             if (anyVertexField && (vertexChanged || !haveExpanded)) {
                 expanded = state;
+                // Same steps as the base extraction for this mode.
+                PackagingUtil::BuildDrawGroups(&expanded);
                 if (deindex) {
-                    PackagingUtil::BuildDrawGroups(&expanded);
                     PackagingUtil::DeindexMesh(&expanded);
                 }
                 haveExpanded = true;
@@ -1143,6 +1168,14 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
                                 VtValue(state.instanceTransforms));
                     builder.Add(k, _animTokens->instanceIndices,
                                 VtValue(state.instanceIndices));
+                    // Per-instance primvars, minus those shadowed by the
+                    // mesh's own primvars (see ExtractRenderDataCopy).
+                    for (const auto &pv : state.instancePrimvars) {
+                        if (state.primvars.count(pv.first)) continue;
+                        builder.Add(k, TfToken("instancePrimvars:" +
+                                               pv.first.GetString()),
+                                    pv.second.data);
+                    }
                 } else if (f == _animTokens->points) {
                     builder.Add(k, f, expanded.points);
                 } else {

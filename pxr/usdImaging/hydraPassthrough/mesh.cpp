@@ -110,7 +110,8 @@ void HydraPassthroughMesh::Sync(HdSceneDelegate *sceneDelegate,
     _PopulateMeshValues(sceneDelegate, dirtyBits, desc, repr);
 
     if (!renderData->IsRecording()) {
-        renderData->AddMesh(id, _meshData);
+        renderData->AddMesh(id, _meshData,
+                            HdChangeTracker::IsTopologyDirty(bits, id));
         return;
     }
 

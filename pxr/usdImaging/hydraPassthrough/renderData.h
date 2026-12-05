@@ -407,7 +407,8 @@ public:
     /// id is the object's Hydra id, as in the render data. property names
     /// the field to update: "transform", "visibility", "points", "normals"
     /// (authored normals or computed smoothNormals), "primvars:<name>",
-    /// "instanceTransforms", "instanceIndices", camera and light field
+    /// "instanceTransforms", "instanceIndices", "instancePrimvars:<name>",
+    /// camera and light field
     /// names (e.g. "focalLength", "intensity"), or "params:<name>" for
     /// material parameters. values holds one entry per frame. Vertex data
     /// uses the same layout as the extraction mode's base meshes.
@@ -444,8 +445,13 @@ public:
 
     ~HydraPassthroughRenderData() = default;
 
+    /// Publish a mesh's sync-time data. With topologyChanged the entry is
+    /// replaced; otherwise only sync-owned fields are, and the data the
+    /// resource registry commit owns (transform, points, indices,
+    /// primvars) is kept.
     void AddMesh(const SdfPath& id,
-                 const MeshData& meshData);
+                 const MeshData& meshData,
+                 bool topologyChanged = true);
 
     void AddCamera(const HdCamera* camera);
 
@@ -476,8 +482,9 @@ public:
                        const MeshData& meshData,
                        const TfTokenVector& fields);
 
-    /// Record that a mesh's topology changed while recording. Returns true
-    /// the first time for a mesh in this recording.
+    /// Record that a mesh's topology changed while recording. Meshes not in
+    /// the base render (prims that appear during the range) are ignored.
+    /// Returns true the first time for a mesh in this recording.
     bool MarkTopologyChanged(const SdfPath& id);
 
     /// Meshes marked by MarkTopologyChanged in the current or last
