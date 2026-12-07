@@ -276,11 +276,14 @@ its request's start and ends at its end. For requests [a,b] and [c,d]
 with the same stride, c = b + stride, and [a,d] also requested: the
 merged tracks of the two halves, applied to the first half's base,
 equal the [a,d] tracks applied to its base at every sample of [a,d] and
-at every midpoint between samples.
+at every midpoint between samples. A property with a track in only one
+half holds its base value at the other half's samples (dedupe dropped
+it there).
 
-**I5 — Dedupe.** No track whose values are all equal and equal to the
-base value (it should have been dropped). Absence of a track that
-should exist is caught by I1.
+**I5 — Dedupe.** No track whose values are all equal to the base value
+(it should have been dropped); "equal" is each value within tolerance
+of the base itself, so dropping loses at most one tolerance. Absence
+of a track that should exist is caught by I1.
 
 **I6 — Determinism and weld exclusion.**
 - Two `render_base` calls (separate managers) give identical snapshots

@@ -544,8 +544,10 @@ class Harness:
             if tr.oid not in base.objects:
                 continue
             b = base.objects[tr.oid].get(tr.prop)
-            if all(close(v, tr.values[0]) for v in tr.values) and \
-                    b is not None and close(tr.values[0], b):
+            # Every value within tolerance of the base itself (not of the
+            # first value): dropping the track then loses at most one
+            # tolerance, which the other checks accept.
+            if b is not None and all(close(v, b) for v in tr.values):
                 msgs.append('%s.%s is constant and equal to the base; '
                             'it should have been dropped' % (tr.oid, tr.prop))
         self.results.add('I5', asset.name, not msgs, msgs,
@@ -599,13 +601,28 @@ class Harness:
 
     def _I4_tiling(self, asset, a, b, whole):
         base_a, ta, _, _ = self.r.anim(asset, a)
-        _, tb, _, _ = self.r.anim(asset, b)
+        base_b, tb, _, _ = self.r.anim(asset, b)
         base_w, tw, _, _ = self.r.anim(asset, whole)
         merged = {}
         for tr in ta + tb:
             m = merged.setdefault((tr.oid, tr.prop), {})
             for f, v in zip(tr.frames, tr.values):
                 m[f] = (v, tr.interpolation)
+        # A property with no track in one half holds its base value there
+        # (dedupe dropped it), as a client applying each range to the base
+        # would see it.
+        for half, half_tracks, half_base in ((a, ta, base_a),
+                                             (b, tb, base_b)):
+            present = {(tr.oid, tr.prop) for tr in half_tracks}
+            for key, m in merged.items():
+                if key in present:
+                    continue
+                v = half_base.objects.get(key[0], {}).get(key[1])
+                if v is None:
+                    continue
+                interp = next(iter(m.values()))[1]
+                for f in request_times(half):
+                    m[f] = (v, interp)
         union = []
         for (oid, prop), samples in merged.items():
             frames = sorted(samples)
