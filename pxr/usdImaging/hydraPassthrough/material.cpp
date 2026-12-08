@@ -1051,6 +1051,11 @@ HydraPassthroughMaterial::_ProcessMaterialNetwork(
     // - volume shaders
     // This version currently only supports UsdPreviewSurfaces
 
+    // Each sync rebuilds the params from the current network; without this
+    // they accumulated over repeated syncs (e.g. animated material inputs).
+    _materialParams.clear();
+    _textureDescriptors.clear();
+
     // Get the material network from the scene delegate.
     VtValue vtMat = sceneDelegate->GetMaterialResource(GetId());
     if (vtMat.IsHolding<HdMaterialNetworkMap>()) {

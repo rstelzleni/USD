@@ -34,18 +34,14 @@ void HdPassthroughRenderManager::Initialize(const RenderSettings& settings) {
     // paths in the renderer will be preceded with this.
     _sceneDelegateId = GetSceneDelegateId();
 
+    // The default refine level for all prims; see _InsertSceneIndices.
+    _refineLevel = settings.refineLevel;
+
     // Instantiate our render delegate and associated render indices
     if (!_SetRendererPlugin(TfToken("HydraPassthroughRendererPlugin"))) {
         TF_CODING_ERROR("Failed to set renderer plugin.");
         return;
     }
-
-    // Set the default refine level for all prims
-    HdsiLegacyDisplayStyleOverrideSceneIndex::OptionalInt defaultRefineLevel;
-    defaultRefineLevel.hasValue = true;
-    defaultRefineLevel.value = settings.refineLevel;
-    TfDynamic_cast<HdsiLegacyDisplayStyleOverrideSceneIndexRefPtr>(
-            _sceneIndex)->SetRefineLevel(defaultRefineLevel);
 
     // Create our render engine
     _engine = std::make_unique<HdEngine>();
@@ -166,9 +162,28 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage,
 
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
-    // SetStage is a no-op for the stage we already hold. A new stage resets
-    // the stage scene index's time to EarliestTime, so set the time after.
-    _stageSceneIndex->SetStage(stage);
+    // _hasStage, not _stage: a previous stage may have expired since.
+    if (!_hasStage || _stage != UsdStagePtr(stage)) {
+        if (_hasStage) {
+            // A new stage gets new scene indices. Switching the stage scene
+            // index's stage isn't enough: its removal notice is for "/",
+            // which reaches the render index as the scene delegate prefix,
+            // a path it never added, so the old stage's prims would stay;
+            // and the native instancing scene indices downstream keep
+            // state from the old stage.
+            _renderIndex->RemoveSceneIndex(_sceneIndex);
+            _InsertSceneIndices();
+        }
+        _stageSceneIndex->SetStage(stage);
+        _stage = stage;
+        _hasStage = true;
+    } else {
+        // Edits to the stage since the last render (USD change notices are
+        // queued until applied).
+        _stageSceneIndex->ApplyPendingUpdates();
+    }
+    // A new stage resets the stage scene index's time to EarliestTime, so
+    // set the time after.
     _stageSceneIndex->SetTime(time);
 
     _engine->Execute(_renderIndex.get(),
@@ -210,7 +225,9 @@ void HdPassthroughRenderManager::RenderAnimation(
     HydraPassthroughRenderDataRefPtr renderData = GetRenderData();
     // start, start + stride, ..., and always end itself: every track's
     // frames include the request's endpoints, so adjacent ranges can be
-    // interpolated across the seam.
+    // interpolated across the seam. A last sample within 1e-3 * stride of
+    // end already stands for it; adding end too would make a near-zero
+    // interval.
     const size_t count =
         static_cast<size_t>(std::floor((end - start) / stride + 1e-9)) + 1;
     std::vector<double> times;
@@ -218,7 +235,7 @@ void HdPassthroughRenderManager::RenderAnimation(
     for (size_t k = 0; k < count; ++k) {
         times.push_back(start + k * stride);
     }
-    if (end - times.back() > 1e-9 * std::max(1.0, std::abs(end))) {
+    if (end - times.back() > 1e-3 * stride) {
         times.push_back(end);
     }
 
@@ -318,6 +335,8 @@ void HdPassthroughRenderManager::Cleanup()
     _renderDelegate = nullptr;
     // The probe's results lived in the render delegate's render data.
     _probedStage = UsdStagePtr();
+    _stage = UsdStagePtr();
+    _hasStage = false;
 }
 
 HydraPassthroughRenderDataRefPtr HdPassthroughRenderManager::GetRenderData() const {
@@ -363,6 +382,12 @@ bool HdPassthroughRenderManager::_SetRendererPlugin(const TfToken& id) {
         HdRenderIndex::New(
             _renderDelegate.Get(), {&_driver}, renderInstanceId));
 
+    _InsertSceneIndices();
+
+    return true;
+}
+
+void HdPassthroughRenderManager::_InsertSceneIndices() {
     // Set up scene indices. We could provide a stage in this info object
     //
     // Note that this supports selection and things we don't need. Also, this
@@ -374,12 +399,17 @@ bool HdPassthroughRenderManager::_SetRendererPlugin(const TfToken& id) {
 
     _stageSceneIndex = sceneIndices.stageSceneIndex;
 
-    _sceneIndex = 
-        HdsiLegacyDisplayStyleOverrideSceneIndex::New(sceneIndices.finalSceneIndex);
+    HdsiLegacyDisplayStyleOverrideSceneIndexRefPtr displayStyle =
+        HdsiLegacyDisplayStyleOverrideSceneIndex::New(
+            sceneIndices.finalSceneIndex);
+    // Set the default refine level for all prims
+    HdsiLegacyDisplayStyleOverrideSceneIndex::OptionalInt defaultRefineLevel;
+    defaultRefineLevel.hasValue = true;
+    defaultRefineLevel.value = _refineLevel;
+    displayStyle->SetRefineLevel(defaultRefineLevel);
+    _sceneIndex = displayStyle;
 
     _renderIndex->InsertSceneIndex(_sceneIndex, _sceneDelegateId);
-
-    return true;
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

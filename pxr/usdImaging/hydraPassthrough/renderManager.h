@@ -54,7 +54,8 @@ public:
 
     // Render the base (as Render(stage)), then record animation for the
     // time codes start, start + stride, ... and end (always included, even
-    // when the stride does not land on it, so tracks carry both endpoints).
+    // when the stride does not land on it, so tracks carry both endpoints;
+    // a last sample within 1e-3 * stride of end stands in for it).
     // Each frame re-syncs only time-varying data.
     // The render data keeps the base render; the recorded frames are read
     // with HydraPassthroughRenderData::ExtractAnimationCopy. Meshes with
@@ -84,10 +85,21 @@ private:
 
     bool _SetRendererPlugin(const TfToken& id);
     bool _CreateRenderTasks();
+    // Create the stage scene index and the chain on top of it, and insert
+    // it into the render index.
+    void _InsertSceneIndices();
     void _ProbeTimeVaryingData(UsdTimeCode time);
 
     // The stage whose time-varying data was last probed; see Render.
     UsdStagePtr _probedStage;
+
+    // The stage the stage scene index holds. _hasStage says whether it
+    // holds one at all, even if that stage has since expired.
+    UsdStagePtr _stage;
+    bool _hasStage = false;
+
+    // RenderSettings::refineLevel, applied to each new scene index chain.
+    int _refineLevel = 0;
 
     SdfPath _sceneDelegateId;
     UsdImagingStageSceneIndexRefPtr _stageSceneIndex;

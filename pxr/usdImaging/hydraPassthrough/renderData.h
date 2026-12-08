@@ -161,13 +161,15 @@ public:
         // could merge corners that diverge later, so the welded copy
         // deindexes them instead.
         //
-        // mappingHash: content hash of the vertex layout (extraction mode,
-        // index buffer, corner mapping, vertex count, format version).
-        // Animation tracks carry vertex data in this layout, so they only
-        // apply to a base mesh with the same hash; clients and caches
-        // should check it.
+        // vertexLayoutHash: content hash of the vertex layout (extraction
+        // mode, index buffer, corner mapping, vertex count, format
+        // version). Animation tracks carry vertex data in this layout, so
+        // they only apply to a base mesh with the same hash; clients and
+        // caches should check it. It is stable across runs and builds
+        // (ArchHash64), but can change for the same mesh when the scene
+        // description or the extraction code changes.
         bool vertexAnimated{false};
-        std::string mappingHash;
+        std::string vertexLayoutHash;
 
         // Extraction only, not wrapped: for each output vertex, the corner
         // its values come from (see WeldMesh). Empty means one vertex per
@@ -430,10 +432,10 @@ public:
     /// the field to update: "transform", "visibility", "points", "normals"
     /// (authored normals or computed smoothNormals), "primvars:<name>",
     /// "instanceTransforms", "instanceIndices", "instancePrimvars:<name>",
-    /// camera and light field
-    /// names (e.g. "focalLength", "intensity"), or "params:<name>" for
-    /// material parameters. values holds one entry per frame. Vertex data
-    /// uses the same layout as the extraction mode's base meshes.
+    /// camera and light field names (e.g. "focalLength", "intensity"), or
+    /// "params:<name>" for material parameters. values holds one entry per
+    /// frame. Vertex data uses the same layout as the extraction mode's
+    /// base meshes.
     ///
     /// interpolation is "step" for discrete values (visibility, instance
     /// indices, booleans, integers, tokens and strings) and "linear"
@@ -478,10 +480,14 @@ public:
 
     ~HydraPassthroughRenderData() = default;
 
-    /// Publish a mesh's sync-time data. With topologyChanged the entry is
-    /// replaced; otherwise only sync-owned fields are, and the data the
-    /// resource registry commit owns (transform, points, indices,
-    /// primvars) is kept.
+    /// Publish a mesh's sync-time data.
+    ///
+    /// A mesh's data arrives two ways: Sync() sets visibility, instancing
+    /// and the like, and the resource registry commit, which runs after
+    /// Sync(), sets transform, points, indices and primvars. With
+    /// topologyChanged the whole entry is replaced. Otherwise only the
+    /// fields Sync() sets are replaced and the committed data is kept, so a
+    /// re-sync without a topology change doesn't drop it.
     void AddMesh(const SdfPath& id,
                  const MeshData& meshData,
                  bool topologyChanged = true);
@@ -496,6 +502,17 @@ public:
 
     void AddSceneGraphInstancer(const SdfPath& id,
                                 const SceneGraphInstancerData& instancerData);
+
+    /// Replace all scene graph instancers (the render manager gathers them
+    /// from the whole scene after each render).
+    void SetSceneGraphInstancers(
+        TfHashMap<SdfPath, SceneGraphInstancerData, TfHash> &&instancers);
+
+    /// Remove a prim's entry (mesh, camera, light or material) when Hydra
+    /// destroys the prim, so the render data only holds prims in the
+    /// render index. A render data object held after the render manager's
+    /// Cleanup() is therefore empty; extract copies before cleaning up.
+    void RemovePrim(const SdfPath& id);
 
     /// Time-varying locators per prim (Hydra ids), as found by the render
     /// manager's probe. Extraction uses them to keep meshes with animated

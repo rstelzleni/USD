@@ -488,9 +488,8 @@ HydraPassthroughInstancer::PopulateInstancerOrigins(
         instancerData.instanceOriginPaths[instanceIndex] = primPath;
     }
 
-    for (const auto &entry : instancers) {
-        renderData->AddSceneGraphInstancer(entry.first, entry.second);
-    }
+    // Replace, so instancers no longer in the scene don't linger.
+    renderData->SetSceneGraphInstancers(std::move(instancers));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

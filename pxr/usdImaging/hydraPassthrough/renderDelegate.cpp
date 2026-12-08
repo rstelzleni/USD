@@ -154,6 +154,7 @@ HdRprim *HydraPassthroughRenderDelegate::CreateRprim(TfToken const &typeId,
 }
 
 void HydraPassthroughRenderDelegate::DestroyRprim(HdRprim *rPrim) {
+    _renderData->RemovePrim(rPrim->GetId());
     delete rPrim;
 }
 
@@ -213,6 +214,7 @@ void HydraPassthroughRenderDelegate::DestroySprim(HdSprim *sPrim) {
             _cameraMap.erase(it);
         }
     }
+    _renderData->RemovePrim(sPrim->GetId());
     delete sPrim;
 }
 

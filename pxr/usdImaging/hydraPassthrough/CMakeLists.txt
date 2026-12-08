@@ -61,6 +61,9 @@ pxr_library(hydraPassthrough
         api.h
         renderParam.h
 
+    CPPFILES
+        renderDataAnimation.cpp
+
     PYMODULE_CPPFILES
         module.cpp
         wrapMaterialParam.cpp
@@ -98,6 +101,8 @@ pxr_test_scripts(
     testenv/testHydraPassthroughSubdivision.py
     testenv/testHydraPassthroughAnimation.py
     testenv/testHydraPassthroughAnimationProbe.py
+    testenv/testHydraPassthroughAnimationTracks.py
+    testenv/testHydraPassthroughManagerReuse.py
 )
 
 pxr_register_test(testHydraPassthroughCameraData
@@ -163,6 +168,18 @@ pxr_register_test(testHydraPassthroughLightData
 pxr_register_test(testHydraPassthroughAnimationProbe
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughAnimationProbe"
+    EXPECTED_RETURN_CODE 0
+)
+
+pxr_register_test(testHydraPassthroughAnimationTracks
+    PYTHON
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughAnimationTracks"
+    EXPECTED_RETURN_CODE 0
+)
+
+pxr_register_test(testHydraPassthroughManagerReuse
+    PYTHON
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughManagerReuse"
     EXPECTED_RETURN_CODE 0
 )
 

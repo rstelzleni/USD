@@ -112,27 +112,26 @@ void HydraPassthroughMesh::Sync(HdSceneDelegate *sceneDelegate,
     if (!renderData->IsRecording()) {
         renderData->AddMesh(id, _meshData,
                             HdChangeTracker::IsTopologyDirty(bits, id));
-        return;
+    } else {
+        // Recording animation: the render data keeps the base render, and
+        // this frame's changes go to its samples. Transform, points and
+        // primvars arrive through the resource registry commit; sync owns
+        // visibility and instance data.
+        if (HdChangeTracker::IsTopologyDirty(bits, id)) {
+            // Time-varying topology is unsupported: the base topology and
+            // vertex data are held, and the render manager warns.
+            renderData->MarkTopologyChanged(id);
+        }
+        TfTokenVector fields;
+        if (HdChangeTracker::IsVisibilityDirty(bits, id)) {
+            fields.push_back(TfToken("visibility"));
+        }
+        if (HdChangeTracker::IsInstancerDirty(bits, id) ||
+            HdChangeTracker::IsInstanceIndexDirty(bits, id)) {
+            fields.push_back(TfToken("instance"));
+        }
+        renderData->AddMeshSample(id, _meshData, fields);
     }
-
-    // Recording animation: the render data keeps the base render, and this
-    // frame's changes go to its samples. Transform, points and primvars
-    // arrive through the resource registry commit; sync owns visibility
-    // and instance data.
-    if (HdChangeTracker::IsTopologyDirty(bits, id)) {
-        // Time-varying topology is unsupported: the base topology and
-        // vertex data are held, and the render manager warns.
-        renderData->MarkTopologyChanged(id);
-    }
-    TfTokenVector fields;
-    if (HdChangeTracker::IsVisibilityDirty(bits, id)) {
-        fields.push_back(TfToken("visibility"));
-    }
-    if (HdChangeTracker::IsInstancerDirty(bits, id) ||
-        HdChangeTracker::IsInstanceIndexDirty(bits, id)) {
-        fields.push_back(TfToken("instance"));
-    }
-    renderData->AddMeshSample(id, _meshData, fields);
  }
 
 std::string
@@ -232,9 +231,10 @@ HydraPassthroughMesh::_PopulateMeshValues(HdSceneDelegate* sceneDelegate,
     }
 
     if (HdChangeTracker::IsTopologyDirty(*dirtyBits, id)) {
-        // It would be good to cache these topology objects, they can repeat in
-        // a scene, and especially if we add animation support, they can be
-        // reused across frames. Topology has a built in hash function for this.
+        // It would be good to cache these topology objects, since they can
+        // repeat across meshes in a scene. Topology has a built in hash
+        // function for this. (Animation doesn't add reuse: topology is only
+        // rebuilt when dirty, and time-varying topology is held.)
         MeshUtil::PopulateMeshTopology(
             this,
             id,

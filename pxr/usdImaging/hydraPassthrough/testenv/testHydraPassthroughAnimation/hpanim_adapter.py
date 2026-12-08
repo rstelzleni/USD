@@ -96,7 +96,7 @@ def render_animation(stage, start, end, stride, refine_level=0,
 def mapping_hashes(render_data):
     """{hydraId: str} corner-to-vertex mapping / topology hash per mesh,
     as published with the render data (stage 2)."""
-    return {m.id: m.mappingHash for m in
+    return {m.id: m.vertexLayoutHash for m in
             (render_data.GetMeshByIndex(i)
              for i in range(render_data.GetMeshCount()))}
 

@@ -3,6 +3,8 @@
 #include "valueDescriptor.h"
 
 #include "pxr/base/tf/pyContainerConversions.h"
+#include "pxr/base/tf/pyUtils.h"
+#include "pxr/base/tf/stringUtils.h"
 #include "pxr/base/tf/pyOptional.h"
 #include "pxr/base/tf/pyPtrHelpers.h"
 #include "pxr/base/tf/pyResultConversions.h"
@@ -268,6 +270,11 @@ using _AnimRD = HydraPassthroughRenderData;
 _AnimRD::AnimationData
 _ExtractAnimationCopy(const _AnimRD &self, const std::string &mode)
 {
+    if (mode != "raw" && mode != "deindexed" && mode != "welded") {
+        TfPyThrowValueError(TfStringPrintf(
+            "Unsupported animation extraction mode '%s' (expected 'raw', "
+            "'deindexed' or 'welded')", mode.c_str()));
+    }
     return self.ExtractAnimationCopy(TfToken(mode));
 }
 
@@ -494,7 +501,7 @@ wrapRenderData()
         .def_readonly("transform", &This::MeshData::transform)
         .def_readonly("faceVaryingChannels", &This::MeshData::faceVaryingChannels)
         .def_readonly("vertexAnimated", &This::MeshData::vertexAnimated)
-        .def_readonly("mappingHash", &This::MeshData::mappingHash)
+        .def_readonly("vertexLayoutHash", &This::MeshData::vertexLayoutHash)
 
         .def("GetAllPrimvars", &_GetAllPrimvars,
              return_value_policy<TfPySequenceToList>())
