@@ -1,5 +1,6 @@
 #include "renderData.h"
 
+#include "pxr/usdImaging/hydraPassthrough/animationPackagingUtil.h"
 #include "pxr/usdImaging/hydraPassthrough/constantVtBufferSource.h"
 #include "pxr/usdImaging/hydraPassthrough/fvarTopologyTracker.h"
 #include "pxr/usdImaging/hydraPassthrough/hdTypeUtil.h"
@@ -30,6 +31,23 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 namespace HdTypeUtil = HydraPassthroughHdTypeUtil;
 namespace PackagingUtil = HydraPassthroughMeshPackagingUtil;
+namespace AnimUtil = HydraPassthroughAnimationPackagingUtil;
+
+TF_DEFINE_PRIVATE_TOKENS(
+    _animTokens,
+    (transform)
+    (visibility)
+    (instance)
+    (instanceTransforms)
+    (instanceIndices)
+    (points)
+    (normals)
+    (smoothNormals)
+    (step)
+    (linear)
+    (raw)
+    (deindexed)
+);
 
 template <class Map>
 static SdfPathVector
@@ -893,5 +911,168 @@ HydraPassthroughRenderData::GetSceneGraphInstancerIds() const
     const std::lock_guard<std::mutex> lock(_instancerMutex);
     return _renderData.GetSceneGraphInstancerIds();
 }
+
+/////////////////////////////////////////////////////////////////////
+// Begin Animation Code
+
+void
+HydraPassthroughRenderData::BeginRecording()
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _recording = true;
+    _frames.clear();
+    _topologyChanged.clear();
+}
+
+void
+HydraPassthroughRenderData::BeginFrame(double time)
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    if (!_recording) {
+        TF_CODING_ERROR("BeginFrame called while not recording");
+        return;
+    }
+    _frames.emplace_back();
+    _frames.back().time = time;
+}
+
+void
+HydraPassthroughRenderData::EndRecording()
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    _recording = false;
+}
+
+bool
+HydraPassthroughRenderData::IsRecording() const
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return _recording;
+}
+
+HydraPassthroughRenderData::FrameSamples &
+HydraPassthroughRenderData::_CurrentFrame()
+{
+    if (_frames.empty()) {
+        // Syncs before the first BeginFrame; keep them somewhere harmless.
+        TF_CODING_ERROR("Recording a sample before BeginFrame");
+        _frames.emplace_back();
+    }
+    return _frames.back();
+}
+
+void
+HydraPassthroughRenderData::AddMeshSample(
+    const SdfPath& id,
+    const MeshData& meshData,
+    const TfTokenVector& fields)
+{
+    if (fields.empty()) {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    MeshSample &sample = _CurrentFrame().meshes[id];
+    for (const TfToken &field : fields) {
+        sample.fields.insert(field);
+        if (field == _animTokens->visibility) {
+            sample.data.visible = meshData.visible;
+        } else if (field == _animTokens->instance) {
+            sample.data.instanceTransforms = meshData.instanceTransforms;
+            sample.data.instanceIndices = meshData.instanceIndices;
+            sample.data.instancePrimvars = meshData.instancePrimvars;
+        }
+    }
+}
+
+void
+HydraPassthroughRenderData::_RecordPrimvar(
+    const SdfPath& id,
+    const TfToken& name,
+    const VtValue& value,
+    HdInterpolation interpolation)
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    MeshSample &sample = _CurrentFrame().meshes[id];
+    if (name == HdTokens->transform) {
+        if (value.IsHolding<GfMatrix4d>()) {
+            sample.data.transform = value.UncheckedGet<GfMatrix4d>();
+            sample.fields.insert(_animTokens->transform);
+        }
+        return;
+    }
+    if (name == HdTokens->points) {
+        sample.data.points = value;
+    }
+    sample.data.primvars[name] = { value, interpolation };
+    sample.fields.insert(name);
+}
+
+bool
+HydraPassthroughRenderData::MarkTopologyChanged(const SdfPath& id)
+{
+    {
+        const std::lock_guard<std::mutex> lock(_meshMutex);
+        if (_renderData.meshes.find(id) == _renderData.meshes.end()) {
+            return false;
+        }
+    }
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return _topologyChanged.insert(id).second;
+}
+
+void
+HydraPassthroughRenderData::SetTimeVaryingLocators(
+    std::map<SdfPath, HdDataSourceLocatorSet> &&locators)
+{
+    const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
+    _timeVaryingLocators = std::move(locators);
+}
+
+SdfPathVector
+HydraPassthroughRenderData::GetTopologyChangedIds() const
+{
+    const std::lock_guard<std::mutex> lock(_recordingMutex);
+    return SdfPathVector(_topologyChanged.begin(), _topologyChanged.end());
+}
+
+
+HydraPassthroughRenderData::AnimationData
+HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
+{
+    // Snapshot the recorded samples, and the base data they apply to in
+    // the requested layout (welded base meshes provide their mapping).
+    std::vector<FrameSamples> frames;
+    std::set<SdfPath> topologyChanged;
+    {
+        const std::lock_guard<std::mutex> lock(_recordingMutex);
+        frames = _frames;
+        topologyChanged = _topologyChanged;
+    }
+
+    static const TfToken welded("welded");
+    if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
+        mode != welded) {
+        TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
+                        mode.GetText());
+        return {};
+    }
+
+    // Raw base for overlaying samples, extracted base for the layout.
+    const RenderData base = ExtractRenderDataCopy();
+    const RenderData layout =
+        mode == welded ? ExtractWeldedRenderDataCopy() : base;
+
+    return AnimUtil::ExtractAnimationCopy(
+            mode, base, layout, frames, topologyChanged,
+            [&](const SdfPath& id) -> std::optional<MeshData> {
+                const std::lock_guard<std::mutex> lock(_meshMutex);
+                auto mIt = _renderData.meshes.find(id);
+                if (mIt == _renderData.meshes.end()) return std::nullopt;
+                return mIt->second;
+            });
+}
+
+// End Animation Code
+/////////////////////////////////////////////////////////////////////
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -474,6 +474,22 @@ public:
         SdfPathVector topologyChangedIds;
     };
 
+    // Animation recording state; see BeginRecording. These are made public
+    // for the sake of utility functions, they are not public API on the
+    // client.
+    struct MeshSample {
+        MeshData data;
+        std::set<TfToken> fields;
+    };
+    struct FrameSamples {
+        double time = 0.0;
+        TfHashMap<SdfPath, MeshSample, TfHash> meshes;
+        TfHashMap<SdfPath, CameraData, TfHash> cameras;
+        TfHashMap<SdfPath, LightData, TfHash> lights;
+        TfHashMap<SdfPath, MaterialData, TfHash> materials;
+    };
+
+
     static HydraPassthroughRenderDataRefPtr New() {
         return TfCreateRefPtr(new HydraPassthroughRenderData());
     }
@@ -644,28 +660,16 @@ private:
     // The actual contained data.
     RenderData _renderData;
 
-    // Animation recording state; see BeginRecording.
-    struct _MeshSample {
-        MeshData data;
-        std::set<TfToken> fields;
-    };
-    struct _FrameSamples {
-        double time = 0.0;
-        TfHashMap<SdfPath, _MeshSample, TfHash> meshes;
-        TfHashMap<SdfPath, CameraData, TfHash> cameras;
-        TfHashMap<SdfPath, LightData, TfHash> lights;
-        TfHashMap<SdfPath, MaterialData, TfHash> materials;
-    };
     mutable std::mutex _recordingMutex;
     bool _recording = false;
-    std::vector<_FrameSamples> _frames;
+    std::vector<FrameSamples> _frames;
     std::set<SdfPath> _topologyChanged;
 
     mutable std::mutex _timeVaryingMutex;
     std::map<SdfPath, HdDataSourceLocatorSet> _timeVaryingLocators;
 
     // Returns the current frame's samples; _recordingMutex must be held.
-    _FrameSamples &_CurrentFrame();
+    FrameSamples &_CurrentFrame();
     void _RecordPrimvar(const SdfPath& id,
                         const TfToken& name,
                         const VtValue& value,

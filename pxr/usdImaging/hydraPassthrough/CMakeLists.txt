@@ -25,6 +25,7 @@ pxr_library(hydraPassthrough
         usdImaging
 
     PUBLIC_CLASSES
+        animationPackagingUtil
         computation
         computationInputs
         computationUtil
@@ -60,9 +61,6 @@ pxr_library(hydraPassthrough
     PUBLIC_HEADERS
         api.h
         renderParam.h
-
-    CPPFILES
-        renderDataAnimation.cpp
 
     PYMODULE_CPPFILES
         module.cpp

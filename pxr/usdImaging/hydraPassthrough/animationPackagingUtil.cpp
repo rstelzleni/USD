@@ -1,16 +1,6 @@
-// Animation recording and extraction for HydraPassthroughRenderData: the
-// recording context written by syncs and resource commits while the render
-// manager steps through a frame range, and ExtractAnimationCopy, which
-// pivots the recorded frames into per-property tracks.
-
-#include "renderData.h"
+#include "animationPackagingUtil.h"
 
 #include "pxr/usdImaging/hydraPassthrough/meshPackagingUtil.h"
-
-#include "pxr/base/tf/diagnosticLite.h"
-#include "pxr/base/tf/staticTokens.h"
-#include "pxr/base/vt/value.h"
-#include "pxr/imaging/hd/tokens.h"
 
 #include "pxr/base/gf/half.h"
 #include "pxr/base/gf/matrix2d.h"
@@ -32,12 +22,8 @@
 #include "pxr/base/gf/vec4f.h"
 #include "pxr/base/gf/vec4h.h"
 
-#include <algorithm>
-#include <cmath>
-#include <map>
-#include <set>
-#include <type_traits>
-#include <vector>
+#include "pxr/base/vt/value.h"
+#include "pxr/base/tf/staticTokens.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -58,126 +44,6 @@ TF_DEFINE_PRIVATE_TOKENS(
     (raw)
     (deindexed)
 );
-
-void
-HydraPassthroughRenderData::BeginRecording()
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    _recording = true;
-    _frames.clear();
-    _topologyChanged.clear();
-}
-
-void
-HydraPassthroughRenderData::BeginFrame(double time)
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    if (!_recording) {
-        TF_CODING_ERROR("BeginFrame called while not recording");
-        return;
-    }
-    _frames.emplace_back();
-    _frames.back().time = time;
-}
-
-void
-HydraPassthroughRenderData::EndRecording()
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    _recording = false;
-}
-
-bool
-HydraPassthroughRenderData::IsRecording() const
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    return _recording;
-}
-
-HydraPassthroughRenderData::_FrameSamples &
-HydraPassthroughRenderData::_CurrentFrame()
-{
-    if (_frames.empty()) {
-        // Syncs before the first BeginFrame; keep them somewhere harmless.
-        TF_CODING_ERROR("Recording a sample before BeginFrame");
-        _frames.emplace_back();
-    }
-    return _frames.back();
-}
-
-void
-HydraPassthroughRenderData::AddMeshSample(
-    const SdfPath& id,
-    const MeshData& meshData,
-    const TfTokenVector& fields)
-{
-    if (fields.empty()) {
-        return;
-    }
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    _MeshSample &sample = _CurrentFrame().meshes[id];
-    for (const TfToken &field : fields) {
-        sample.fields.insert(field);
-        if (field == _animTokens->visibility) {
-            sample.data.visible = meshData.visible;
-        } else if (field == _animTokens->instance) {
-            sample.data.instanceTransforms = meshData.instanceTransforms;
-            sample.data.instanceIndices = meshData.instanceIndices;
-            sample.data.instancePrimvars = meshData.instancePrimvars;
-        }
-    }
-}
-
-void
-HydraPassthroughRenderData::_RecordPrimvar(
-    const SdfPath& id,
-    const TfToken& name,
-    const VtValue& value,
-    HdInterpolation interpolation)
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    _MeshSample &sample = _CurrentFrame().meshes[id];
-    if (name == HdTokens->transform) {
-        if (value.IsHolding<GfMatrix4d>()) {
-            sample.data.transform = value.UncheckedGet<GfMatrix4d>();
-            sample.fields.insert(_animTokens->transform);
-        }
-        return;
-    }
-    if (name == HdTokens->points) {
-        sample.data.points = value;
-    }
-    sample.data.primvars[name] = { value, interpolation };
-    sample.fields.insert(name);
-}
-
-bool
-HydraPassthroughRenderData::MarkTopologyChanged(const SdfPath& id)
-{
-    {
-        const std::lock_guard<std::mutex> lock(_meshMutex);
-        if (_renderData.meshes.find(id) == _renderData.meshes.end()) {
-            return false;
-        }
-    }
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    return _topologyChanged.insert(id).second;
-}
-
-void
-HydraPassthroughRenderData::SetTimeVaryingLocators(
-    std::map<SdfPath, HdDataSourceLocatorSet> &&locators)
-{
-    const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
-    _timeVaryingLocators = std::move(locators);
-}
-
-SdfPathVector
-HydraPassthroughRenderData::GetTopologyChangedIds() const
-{
-    const std::lock_guard<std::mutex> lock(_recordingMutex);
-    return SdfPathVector(_topologyChanged.begin(), _topologyChanged.end());
-}
 
 namespace {
 
@@ -533,34 +399,27 @@ _ExpandMesh(_RD::MeshData *mesh, bool deindex, const VtIntArray &corners,
 
 } // anonymous namespace
 
-HydraPassthroughRenderData::AnimationData
-HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
-{
-    AnimationData out;
-    static const TfToken welded("welded");
-    if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
-        mode != welded) {
-        TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
-                        mode.GetText());
-        return out;
-    }
 
-    // Snapshot the recorded samples, and the base data they apply to in
-    // the requested layout (welded base meshes provide their mapping).
-    std::vector<_FrameSamples> frames;
-    std::set<SdfPath> topologyChanged;
-    {
-        const std::lock_guard<std::mutex> lock(_recordingMutex);
-        frames = _frames;
-        topologyChanged = _topologyChanged;
-    }
-    // Raw base for overlaying samples, extracted base for the layout.
-    const RenderData base = ExtractRenderDataCopy();
-    const RenderData layout =
-        mode == welded ? ExtractWeldedRenderDataCopy() : base;
+namespace HydraPassthroughAnimationPackagingUtil
+{
+
+HydraPassthroughRenderData::AnimationData
+ExtractAnimationCopy(
+    const TfToken& mode,
+    const HydraPassthroughRenderData::RenderData& base,
+    const HydraPassthroughRenderData::RenderData& layout,
+    const std::vector<HydraPassthroughRenderData::FrameSamples>& frames,
+    const std::set<SdfPath>& topologyChanged,
+    GetMeshCB fetchMesh)
+{
+    using HRD = HydraPassthroughRenderData;
+
+    HRD::AnimationData out;
+    static const TfToken welded("welded");
+
     const bool deindex = mode != _animTokens->raw;
 
-    for (const _FrameSamples &frame : frames) {
+    for (const HRD::FrameSamples &frame : frames) {
         out.frames.push_back(frame.time);
     }
     out.topologyChangedIds.assign(topologyChanged.begin(),
@@ -571,7 +430,7 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
 
     // Objects in sorted order so output order doesn't depend on hash maps.
     std::set<SdfPath> meshIds, cameraIds, lightIds, materialIds;
-    for (const _FrameSamples &frame : frames) {
+    for (const HRD::FrameSamples &frame : frames) {
         for (const auto &e : frame.meshes) meshIds.insert(e.first);
         for (const auto &e : frame.cameras) cameraIds.insert(e.first);
         for (const auto &e : frame.lights) lightIds.insert(e.first);
@@ -587,15 +446,13 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         if (baseIt == base.meshes.end()) {
             continue;
         }
+        // Fetch the mesh
+        const auto meshOpt = fetchMesh(id);
+        if (!meshOpt) continue; // Warn?
         // The base copy went through BuildDrawGroups; overlay onto the
         // raw entry so the expansion below runs exactly once.
-        MeshData raw;
-        {
-            const std::lock_guard<std::mutex> lock(_meshMutex);
-            auto rawIt = _renderData.meshes.find(id);
-            if (rawIt == _renderData.meshes.end()) continue;
-            raw = rawIt->second;
-        }
+        HRD::MeshData raw = std::move(*meshOpt);
+
         VtIntArray corners, cornerToVertex;
         if (mode == welded) {
             auto layoutIt = layout.meshes.find(id);
@@ -608,7 +465,7 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         const bool holdVertexData = topologyChanged.count(id) > 0;
 
         std::set<TfToken> fields;
-        for (const _FrameSamples &frame : frames) {
+        for (const HRD::FrameSamples &frame : frames) {
             auto it = frame.meshes.find(id);
             if (it == frame.meshes.end()) continue;
             for (const TfToken &f : it->second.fields) {
@@ -630,10 +487,11 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             fields.begin(), fields.end(), _IsVertexField);
 
         _TrackBuilder builder(id, out.frames);
-        MeshData state = raw;
-        MeshData expanded;
+        HRD::MeshData state = raw;
+        HRD::MeshData expanded;
 
-        auto addOutputs = [&](const MeshData &st, const MeshData &ex,
+        auto addOutputs = [&](const HRD::MeshData &st,
+                              const HRD::MeshData &ex,
                               auto &&add) {
             for (const TfToken &f : fields) {
                 if (f == _animTokens->transform) {
@@ -676,7 +534,7 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             bool vertexChanged = false;
             auto it = frames[k].meshes.find(id);
             if (it != frames[k].meshes.end()) {
-                const MeshData &d = it->second.data;
+                const HRD::MeshData &d = it->second.data;
                 for (const TfToken &f : it->second.fields) {
                     if (!fields.count(f)) continue;
                     if (f == _animTokens->transform) {
@@ -745,16 +603,16 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
             builder.Emit(&out.tracks);
         }
     };
-    pivotSprims(cameraIds, &base.cameras, &_FrameSamples::cameras,
+    pivotSprims(cameraIds, &base.cameras, &HRD::FrameSamples::cameras,
                 _CameraFields());
-    pivotSprims(lightIds, &base.lights, &_FrameSamples::lights,
+    pivotSprims(lightIds, &base.lights, &HRD::FrameSamples::lights,
                 _LightFields());
 
     // Materials: one track per parameter.
     for (const SdfPath &id : materialIds) {
         auto baseIt = base.materials.find(id);
         if (baseIt == base.materials.end()) continue;
-        MaterialData state = baseIt->second;
+        HRD::MaterialData state = baseIt->second;
         _TrackBuilder builder(id, out.frames);
         for (const HydraPassthroughMaterialParam &p : state.materialParams) {
             builder.SetBase(TfToken("params:" + p.name), p.fallbackValue);
@@ -775,4 +633,8 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
     return out;
 }
 
+} // HydraPassthroughAnimationPackagingUtil
+
+
 PXR_NAMESPACE_CLOSE_SCOPE
+
