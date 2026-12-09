@@ -1,4 +1,8 @@
-#include "animationPackagingUtil.h"
+// Packages recorded animation samples (HydraPassthroughRenderData's
+// FrameSamples) into per-property tracks: carries held values forward,
+// lays vertex data out like the base extraction, and dedupes against the
+// base. See PackageAnimation.
+#include "pxr/usdImaging/hydraPassthrough/animationPackagingUtil.h"
 
 #include "pxr/usdImaging/hydraPassthrough/meshPackagingUtil.h"
 
@@ -22,8 +26,20 @@
 #include "pxr/base/gf/vec4f.h"
 #include "pxr/base/gf/vec4h.h"
 
-#include "pxr/base/vt/value.h"
+#include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/staticTokens.h"
+#include "pxr/base/tf/token.h"
+#include "pxr/base/vt/value.h"
+#include "pxr/imaging/hd/enums.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -41,8 +57,6 @@ TF_DEFINE_PRIVATE_TOKENS(
     (smoothNormals)
     (step)
     (linear)
-    (raw)
-    (deindexed)
 );
 
 namespace {
@@ -404,20 +418,17 @@ namespace HydraPassthroughAnimationPackagingUtil
 {
 
 HydraPassthroughRenderData::AnimationData
-ExtractAnimationCopy(
-    const TfToken& mode,
+PackageAnimation(
     const HydraPassthroughRenderData::RenderData& base,
-    const HydraPassthroughRenderData::RenderData& layout,
     const std::vector<HydraPassthroughRenderData::FrameSamples>& frames,
     const std::set<SdfPath>& topologyChanged,
-    GetMeshCB fetchMesh)
+    bool deindex,
+    const HydraPassthroughRenderData::RenderData* weldLayout,
+    const GetMeshCB& getMesh)
 {
     using HRD = HydraPassthroughRenderData;
 
     HRD::AnimationData out;
-    static const TfToken welded("welded");
-
-    const bool deindex = mode != _animTokens->raw;
 
     for (const HRD::FrameSamples &frame : frames) {
         out.frames.push_back(frame.time);
@@ -446,17 +457,20 @@ ExtractAnimationCopy(
         if (baseIt == base.meshes.end()) {
             continue;
         }
-        // Fetch the mesh
-        const auto meshOpt = fetchMesh(id);
-        if (!meshOpt) continue; // Warn?
         // The base copy went through BuildDrawGroups; overlay onto the
-        // raw entry so the expansion below runs exactly once.
+        // raw entry so the expansion below runs exactly once. The mesh is
+        // in the base, and prims are only removed during sync, so it is
+        // still there.
+        std::optional<HRD::MeshData> meshOpt = getMesh(id);
+        if (!TF_VERIFY(meshOpt, "%s", id.GetText())) {
+            continue;
+        }
         HRD::MeshData raw = std::move(*meshOpt);
 
         VtIntArray corners, cornerToVertex;
-        if (mode == welded) {
-            auto layoutIt = layout.meshes.find(id);
-            if (layoutIt != layout.meshes.end()) {
+        if (weldLayout) {
+            auto layoutIt = weldLayout->meshes.find(id);
+            if (layoutIt != weldLayout->meshes.end()) {
                 corners = layoutIt->second.outputCorners;
                 cornerToVertex = layoutIt->second.faceVertexIndices;
             }
@@ -633,8 +647,7 @@ ExtractAnimationCopy(
     return out;
 }
 
-} // HydraPassthroughAnimationPackagingUtil
+} // namespace HydraPassthroughAnimationPackagingUtil
 
 
 PXR_NAMESPACE_CLOSE_SCOPE
-

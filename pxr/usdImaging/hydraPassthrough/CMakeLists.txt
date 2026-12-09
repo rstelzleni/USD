@@ -25,7 +25,6 @@ pxr_library(hydraPassthrough
         usdImaging
 
     PUBLIC_CLASSES
-        animationPackagingUtil
         computation
         computationInputs
         computationUtil
@@ -57,6 +56,9 @@ pxr_library(hydraPassthrough
         unboundMaterialPruningSceneIndexPlugin
         valueDescriptor
         vertexAdjacency
+
+    PRIVATE_CLASSES
+        animationPackagingUtil
 
     PUBLIC_HEADERS
         api.h

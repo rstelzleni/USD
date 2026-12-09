@@ -474,9 +474,9 @@ public:
         SdfPathVector topologyChangedIds;
     };
 
-    // Animation recording state; see BeginRecording. These are made public
-    // for the sake of utility functions, they are not public API on the
-    // client.
+    // Animation recording state; see BeginRecording. Public only so
+    // HydraPassthroughAnimationPackagingUtil can read the recorded frames;
+    // not client API.
     struct MeshSample {
         MeshData data;
         std::set<TfToken> fields;
@@ -488,7 +488,6 @@ public:
         TfHashMap<SdfPath, LightData, TfHash> lights;
         TfHashMap<SdfPath, MaterialData, TfHash> materials;
     };
-
 
     static HydraPassthroughRenderDataRefPtr New() {
         return TfCreateRefPtr(new HydraPassthroughRenderData());

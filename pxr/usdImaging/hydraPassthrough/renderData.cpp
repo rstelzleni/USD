@@ -22,9 +22,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <type_traits>
-
 #include <numeric>
+#include <optional>
+#include <set>
+#include <type_traits>
+#include <vector>
 
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -38,15 +40,9 @@ TF_DEFINE_PRIVATE_TOKENS(
     (transform)
     (visibility)
     (instance)
-    (instanceTransforms)
-    (instanceIndices)
-    (points)
-    (normals)
-    (smoothNormals)
-    (step)
-    (linear)
     (raw)
     (deindexed)
+    (welded)
 );
 
 template <class Map>
@@ -1039,8 +1035,16 @@ HydraPassthroughRenderData::GetTopologyChangedIds() const
 HydraPassthroughRenderData::AnimationData
 HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
 {
-    // Snapshot the recorded samples, and the base data they apply to in
-    // the requested layout (welded base meshes provide their mapping).
+    // The mode is validated here; the packaging util trusts its inputs.
+    const bool isWelded = mode == _animTokens->welded;
+    if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
+        !isWelded) {
+        TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
+                        mode.GetText());
+        return {};
+    }
+
+    // Snapshot the recorded samples, and the base data they apply to.
     std::vector<FrameSamples> frames;
     std::set<SdfPath> topologyChanged;
     {
@@ -1049,21 +1053,18 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
         topologyChanged = _topologyChanged;
     }
 
-    static const TfToken welded("welded");
-    if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
-        mode != welded) {
-        TF_CODING_ERROR("Unsupported animation extraction mode '%s'",
-                        mode.GetText());
-        return {};
+    // Raw base for overlaying samples; welded base meshes provide the
+    // weld mapping.
+    const RenderData base = ExtractRenderDataCopy();
+    std::optional<RenderData> weldLayout;
+    if (isWelded) {
+        weldLayout = ExtractWeldedRenderDataCopy();
     }
 
-    // Raw base for overlaying samples, extracted base for the layout.
-    const RenderData base = ExtractRenderDataCopy();
-    const RenderData layout =
-        mode == welded ? ExtractWeldedRenderDataCopy() : base;
-
-    return AnimUtil::ExtractAnimationCopy(
-            mode, base, layout, frames, topologyChanged,
+    return AnimUtil::PackageAnimation(
+            base, frames, topologyChanged,
+            /* deindex = */ mode != _animTokens->raw,
+            weldLayout ? &*weldLayout : nullptr,
             [&](const SdfPath& id) -> std::optional<MeshData> {
                 const std::lock_guard<std::mutex> lock(_meshMutex);
                 auto mIt = _renderData.meshes.find(id);
