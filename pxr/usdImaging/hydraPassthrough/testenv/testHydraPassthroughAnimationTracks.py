@@ -129,6 +129,195 @@ class TestAnimationTracks(unittest.TestCase):
         # cached content keyed by it must be flushed.
         self.assertEqual(first['welded'], GOLDEN_WELDED)
 
+    def _tracks(self, stage, start, end, mode='welded'):
+        # Welded, the layout the server uses.
+        m = HydraPassthrough.RenderManager()
+        m.Initialize(HydraPassthrough.RenderSettings())
+        try:
+            m.RenderAnimation(stage, start, end, 1)
+            anim = m.GetRenderData().ExtractAnimationCopy(mode)
+            return {(str(t.id), t.property): t for t in
+                    (anim.GetTrack(i) for i in range(anim.GetTrackCount()))}
+        finally:
+            m.Cleanup()
+
+    def _check_buffer(self, track):
+        """A buffer holds exactly GetValues(), frame after frame."""
+        frames = track.GetFrames()
+        values = track.GetValues()
+        self.assertEqual(len(values), len(frames))
+        buf = track.GetValueBuffer()
+        if buf is None:
+            self.assertEqual(track.GetElementsPerFrame(), 0)
+            return None
+        perFrame = track.GetElementsPerFrame()
+        self.assertGreater(perFrame, 0)
+        self.assertTrue(buf.IsArray())
+        self.assertEqual(buf.GetArraySize(), len(frames) * perFrame)
+        flat = buf.GetValue()
+        # A read-only buffer-protocol view, one row per element, whose
+        # element shape is what the ValueDescriptor reports.
+        view = memoryview(flat)
+        self.assertTrue(view.readonly)
+        self.assertEqual(view.shape[0], len(frames) * perFrame)
+        itemDims = [d for d in buf.GetArrayItemDimension() if d != 1]
+        self.assertEqual(
+            [d for d in view.shape[1:]] or [], itemDims or [],
+            track.property)
+        for f, v in enumerate(values):
+            if track.GetFrameValuesAreArrays():
+                self.assertEqual(list(flat[f * perFrame:(f + 1) * perFrame]),
+                                 list(v))
+            else:
+                self.assertEqual(perFrame, 1)
+                self.assertEqual(flat[f], v)
+        return buf
+
+    def test_ValueBuffers(self):
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        xf = UsdGeom.Xform.Define(stage, '/Xf')
+        op = xf.AddTranslateOp()
+        mesh = _quad(stage, '/Xf/Quad')
+        light = UsdLux.SphereLight.Define(stage, '/Light')
+        for f in (1.0, 2.0, 3.0):
+            op.Set(Gf.Vec3d(f, 0, 0), f)
+            mesh.GetPointsAttr().Set(Vt.Vec3fArray([
+                (0, 0, f), (1, 0, 0), (1, 1, 0), (0, 1, 0)]), f)
+            light.CreateIntensityAttr().Set(f, f)
+        mesh.CreateVisibilityAttr().Set(UsdGeom.Tokens.inherited, 1.0)
+        mesh.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible, 2.0)
+
+        tracks = self._tracks(stage, 1, 3)
+        quatPv = UsdGeom.PrimvarsAPI(mesh.GetPrim()).CreatePrimvar(
+            'orient', Sdf.ValueTypeNames.Quatf, UsdGeom.Tokens.constant)
+        quatPv.Set(Gf.Quatf(1, 0, 0, 0), 1.0)
+        quatPv.Set(Gf.Quatf(0, 1, 0, 0), 3.0)
+
+        tracks = self._tracks(stage, 1, 3)
+        # (buffer type, per frame, arrays?)
+        expected = {
+            (PREFIX + '/Xf/Quad', 'transform'):
+                ('VtArray<GfMatrix4d>', 1, False),
+            # Vertex-animated: deindexed, 2 triangles x 3 corners.
+            (PREFIX + '/Xf/Quad', 'points'): ('VtArray<GfVec3f>', 6, True),
+            (PREFIX + '/Xf/Quad', 'visibility'): ('VtArray<bool>', 1, False),
+            # Hydra delivers quaternion primvars as vec4s.
+            (PREFIX + '/Xf/Quad', 'primvars:orient'):
+                ('VtArray<GfVec4f>', 1, False),
+            (PREFIX + '/Light', 'intensity'): ('VtArray<float>', 1, False),
+        }
+        for key, (typeName, perFrame, arrays) in expected.items():
+            self.assertIn(key, tracks)
+            track = tracks[key]
+            buf = self._check_buffer(track)
+            self.assertIsNotNone(buf, key)
+            self.assertEqual(buf.GetTypeName(), typeName, key)
+            self.assertEqual(track.GetElementsPerFrame(), perFrame, key)
+            self.assertEqual(track.GetFrameValuesAreArrays(), arrays, key)
+        for track in tracks.values():
+            self._check_buffer(track)
+
+        # Quaternions are stored (i, j, k, real).
+        flat = tracks[(PREFIX + '/Xf/Quad', 'primvars:orient')] \
+            .GetValueBuffer().GetValue()
+        self.assertEqual(memoryview(flat).tolist()[-1], [1.0, 0.0, 0.0, 0.0])
+
+    def test_ValueBufferShapes(self):
+        # A constant track collapses to one sample, and its buffer has one
+        # frame. One instance gives one-element arrays per frame, which
+        # GetFrameValuesAreArrays tells apart from one value per frame.
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        light = UsdLux.SphereLight.Define(stage, '/Light')
+        light.CreateIntensityAttr().Set(1.0, 1.0)
+        light.GetIntensityAttr().Set(5.0, 2.0)
+        light.GetIntensityAttr().Set(5.0, 3.0)
+        instancer = UsdGeom.PointInstancer.Define(stage, '/Instancer')
+        _quad(stage, '/Instancer/Proto')
+        instancer.CreatePrototypesRel().AddTarget('/Instancer/Proto')
+        instancer.CreateProtoIndicesAttr().Set(Vt.IntArray([0]))
+        for f in (1.0, 2.0, 3.0):
+            instancer.CreatePositionsAttr().Set(
+                Vt.Vec3fArray([(f, 0, 0)]), f)
+
+        tracks = self._tracks(stage, 2, 3)
+        track = tracks[(PREFIX + '/Light', 'intensity')]
+        self.assertEqual(list(track.GetFrames()), [2.0])
+        self.assertEqual(track.interpolation, 'step')
+        self._check_buffer(track)
+        self.assertEqual(track.GetElementsPerFrame(), 1)
+        self.assertFalse(track.GetFrameValuesAreArrays())
+
+        matches = [t for k, t in tracks.items()
+                   if k[1] == 'instanceTransforms']
+        self.assertEqual(len(matches), 1)
+        self._check_buffer(matches[0])
+        self.assertEqual(matches[0].GetElementsPerFrame(), 1)
+        self.assertTrue(matches[0].GetFrameValuesAreArrays())
+
+    def test_ValueBufferEmptyArraysFallBack(self):
+        # Every instance goes away for the whole range: the held sample is
+        # an empty array, which a buffer couldn't count frames for.
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        instancer = UsdGeom.PointInstancer.Define(stage, '/Instancer')
+        _quad(stage, '/Instancer/Proto')
+        instancer.CreatePrototypesRel().AddTarget('/Instancer/Proto')
+        instancer.CreateProtoIndicesAttr().Set(Vt.IntArray([0, 0]), 1.0)
+        instancer.GetProtoIndicesAttr().Set(Vt.IntArray(), 2.0)
+        instancer.CreatePositionsAttr().Set(
+            Vt.Vec3fArray([(0, 0, 0), (2, 0, 0)]), 1.0)
+        instancer.GetPositionsAttr().Set(Vt.Vec3fArray(), 2.0)
+
+        tracks = self._tracks(stage, 2, 3)
+        self.assertTrue(tracks)
+        for track in tracks.values():
+            buf = self._check_buffer(track)
+            values = track.GetValues()
+            if buf is None and values and hasattr(values[0], '__len__') \
+                    and len(values[0]) == 0:
+                break
+        else:
+            self.fail('no track holding empty arrays: %s' % sorted(tracks))
+
+    def test_RangeTrackFallsBack(self):
+        # Ranges keep per-frame values (no buffer).
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        camera = UsdGeom.Camera.Define(stage, '/Camera')
+        camera.CreateClippingRangeAttr().Set(Gf.Vec2f(1, 100), 1.0)
+        camera.GetClippingRangeAttr().Set(Gf.Vec2f(2, 200), 2.0)
+        tracks = self._tracks(stage, 1, 2)
+        track = tracks[(PREFIX + '/Camera', 'clippingRange')]
+        self.assertIsNone(self._check_buffer(track))
+        self.assertEqual(len(track.GetValues()), 2)
+
+    def test_ValueBufferFallback(self):
+        # A point instancer whose instance count changes: the per-frame
+        # instanceTransforms lengths differ, so no buffer, and GetValues
+        # still gives each frame's value.
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        instancer = UsdGeom.PointInstancer.Define(stage, '/Instancer')
+        _quad(stage, '/Instancer/Proto')
+        instancer.CreatePrototypesRel().AddTarget('/Instancer/Proto')
+        instancer.CreateProtoIndicesAttr().Set(Vt.IntArray([0, 0]), 1.0)
+        instancer.GetProtoIndicesAttr().Set(Vt.IntArray([0, 0, 0]), 2.0)
+        instancer.CreatePositionsAttr().Set(
+            Vt.Vec3fArray([(0, 0, 0), (2, 0, 0)]), 1.0)
+        instancer.GetPositionsAttr().Set(
+            Vt.Vec3fArray([(0, 0, 0), (2, 0, 0), (4, 0, 0)]), 2.0)
+
+        tracks = self._tracks(stage, 1, 2)
+        matches = [k for k in tracks if k[1] == 'instanceTransforms']
+        self.assertEqual(len(matches), 1, sorted(tracks))
+        track = tracks[matches[0]]
+        self.assertIsNone(self._check_buffer(track))
+        self.assertEqual([len(v) for v in track.GetValues()], [2, 3])
+        for track in tracks.values():
+            self._check_buffer(track)
+
 
 GOLDEN_WELDED = 'welded-59c00f06d16a5f3d'
 

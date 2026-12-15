@@ -1032,6 +1032,12 @@ HydraPassthroughRenderData::GetTopologyChangedIds() const
 }
 
 
+std::vector<VtValue>
+HydraPassthroughRenderData::AnimationTrack::GetValues() const
+{
+    return AnimUtil::UnpackTrackValues(*this);
+}
+
 HydraPassthroughRenderData::AnimationData
 HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
 {

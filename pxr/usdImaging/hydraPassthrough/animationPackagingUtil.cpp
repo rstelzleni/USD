@@ -30,6 +30,8 @@
 #include "pxr/base/tf/staticTokens.h"
 #include "pxr/base/tf/token.h"
 #include "pxr/base/vt/value.h"
+#include "pxr/base/vt/typeHeaders.h"
+#include "pxr/base/vt/types.h"
 #include "pxr/imaging/hd/enums.h"
 
 #include <algorithm>
@@ -60,6 +62,120 @@ TF_DEFINE_PRIVATE_TOKENS(
 );
 
 namespace {
+
+// The element types a track buffer can hold: those VtArray exposes through
+// the Python buffer protocol (a subset of VT_ARRAY_PYBUFFER_TYPES in
+// vt/arrayPyBuffer.h, which this core library doesn't include because it
+// pulls in Python), so Python gets a zero-copy view of every buffer.
+// Ranges and GfRect2i are left out: HydraPassthroughValueDescriptor
+// misreports their element shape, so their tracks keep per-frame values.
+#define HDPT_TRACK_BUFFER_TYPES                 \
+    VT_BUILTIN_NUMERIC_VALUE_TYPES              \
+    VT_VEC_VALUE_TYPES                          \
+    VT_MATRIX_VALUE_TYPES                       \
+    ((GfQuath, Quath))                          \
+    ((GfQuatf, Quatf))                          \
+    ((GfQuatd, Quatd))                          \
+    ((GfDualQuath, DualQuath))                  \
+    ((GfDualQuatf, DualQuatf))                  \
+    ((GfDualQuatd, DualQuatd))
+
+// Packs values into track->buffer if every frame holds a T, or every frame
+// holds a VtArray<T> of the same, non-zero length. Returns false, leaving
+// the track unchanged, otherwise.
+template <class T>
+bool
+_PackBuffer(const std::vector<VtValue> &values,
+            HydraPassthroughRenderData::AnimationTrack *track)
+{
+    if (values.front().IsHolding<T>()) {
+        for (const VtValue &v : values) {
+            if (!v.IsHolding<T>()) {
+                return false;
+            }
+        }
+        VtArray<T> buffer(values.size());
+        T *out = buffer.data();
+        for (const VtValue &v : values) {
+            *out++ = v.UncheckedGet<T>();
+        }
+        track->buffer = VtValue(std::move(buffer));
+        track->elementsPerFrame = 1;
+        track->frameValuesAreArrays = false;
+        return true;
+    }
+    if (values.front().IsHolding<VtArray<T>>()) {
+        const size_t perFrame =
+            values.front().UncheckedGet<VtArray<T>>().size();
+        if (perFrame == 0) {
+            // A buffer couldn't tell how many frames it holds.
+            return false;
+        }
+        for (const VtValue &v : values) {
+            if (!v.IsHolding<VtArray<T>>() ||
+                    v.UncheckedGet<VtArray<T>>().size() != perFrame) {
+                return false;
+            }
+        }
+        VtArray<T> buffer;
+        buffer.reserve(values.size() * perFrame);
+        for (const VtValue &v : values) {
+            const VtArray<T> &frame = v.UncheckedGet<VtArray<T>>();
+            buffer.insert(buffer.end(), frame.cbegin(), frame.cend());
+        }
+        track->buffer = VtValue(std::move(buffer));
+        track->elementsPerFrame = perFrame;
+        track->frameValuesAreArrays = true;
+        return true;
+    }
+    return false;
+}
+
+// Sets the track's values: as one flat buffer when they allow it,
+// otherwise one VtValue per frame. See AnimationTrack. Takes values by
+// value so the per-frame copies are released as soon as they are packed.
+void
+_SetTrackValues(std::vector<VtValue> values,
+                HydraPassthroughRenderData::AnimationTrack *track)
+{
+    if (!values.empty()) {
+#define HDPT_PACK_TRACK(unused, elem)                                    \
+        if (_PackBuffer<VT_TYPE(elem)>(values, track)) {                 \
+            return;                                                      \
+        }
+        TF_PP_SEQ_FOR_EACH(HDPT_PACK_TRACK, ~, HDPT_TRACK_BUFFER_TYPES)
+#undef HDPT_PACK_TRACK
+    }
+    track->values = std::move(values);
+}
+
+template <class T>
+bool
+_UnpackBuffer(const HydraPassthroughRenderData::AnimationTrack &track,
+              std::vector<VtValue> *out)
+{
+    if (!track.buffer.IsHolding<VtArray<T>>()) {
+        return false;
+    }
+    const VtArray<T> &buffer = track.buffer.UncheckedGet<VtArray<T>>();
+    const size_t perFrame = track.elementsPerFrame;
+    const size_t frames = track.frames.size();
+    if (!TF_VERIFY(buffer.size() == frames * perFrame,
+                   "track buffer holds %zu elements, expected %zu frames "
+                   "x %zu", buffer.size(), frames, perFrame)) {
+        return true;
+    }
+    out->reserve(frames);
+    for (size_t f = 0; f < frames; ++f) {
+        const auto begin = buffer.cbegin() + f * perFrame;
+        if (track.frameValuesAreArrays) {
+            out->emplace_back(VtArray<T>(begin, begin + perFrame));
+        } else {
+            out->emplace_back(*begin);
+        }
+    }
+    return true;
+}
 
 using _RD = HydraPassthroughRenderData;
 
@@ -315,13 +431,12 @@ public:
                 // Constant within the range but not the base value: one
                 // held sample, so the client doesn't keep showing the base.
                 track.frames = {_frames.front()};
-                track.values = {values.front()};
+                _SetTrackValues({values.front()}, &track);
                 track.interpolation = _animTokens->step;
             } else {
                 track.frames = _frames;
-                track.values = std::move(values);
                 VtValue first;
-                for (const VtValue &v : track.values) {
+                for (const VtValue &v : values) {
                     if (!v.IsEmpty()) {
                         first = v;
                         break;
@@ -329,6 +444,7 @@ public:
                 }
                 track.interpolation =
                     _InterpolationFor(track.property, first);
+                _SetTrackValues(std::move(values), &track);
             }
             out->push_back(std::move(track));
         }
@@ -647,7 +763,27 @@ PackageAnimation(
     return out;
 }
 
+std::vector<VtValue>
+UnpackTrackValues(
+    const HydraPassthroughRenderData::AnimationTrack& track)
+{
+    if (track.buffer.IsEmpty()) {
+        return track.values;
+    }
+    std::vector<VtValue> out;
+#define HDPT_UNPACK_TRACK(unused, elem)                                  \
+    if (_UnpackBuffer<VT_TYPE(elem)>(track, &out)) {                     \
+        return out;                                                      \
+    }
+    TF_PP_SEQ_FOR_EACH(HDPT_UNPACK_TRACK, ~, HDPT_TRACK_BUFFER_TYPES)
+#undef HDPT_UNPACK_TRACK
+    TF_CODING_ERROR("Unexpected track buffer type %s",
+                    track.buffer.GetTypeName().c_str());
+    return out;
+}
+
 } // namespace HydraPassthroughAnimationPackagingUtil
 
+#undef HDPT_TRACK_BUFFER_TYPES
 
 PXR_NAMESPACE_CLOSE_SCOPE
