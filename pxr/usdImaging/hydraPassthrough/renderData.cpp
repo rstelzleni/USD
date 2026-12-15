@@ -14,6 +14,7 @@
 #include "pxr/imaging/hd/extComputationPrimvarsSchema.h"
 #include "pxr/base/arch/hash.h"
 #include "pxr/base/tf/hash.h"
+#include "pxr/base/tf/pyLock.h"
 #include "pxr/base/tf/stringUtils.h"
 
 #include "pxr/base/vt/value.h"
@@ -198,10 +199,23 @@ HydraPassthroughRenderData::AddMesh(
     bool topologyChanged) {
     const std::lock_guard<std::mutex> lock(_meshMutex);
     auto it = _renderData.meshes.find(id);
-    if (it == _renderData.meshes.end() || topologyChanged) {
-        // New topology: the commit resends indices and primvars, and stale
-        // ones (removed primvars, fvar channels) must not survive.
+    if (it == _renderData.meshes.end()) {
         _renderData.meshes[id] = meshData;
+        return;
+    }
+    if (topologyChanged) {
+        // New topology: the commit resends indices, points, normals and
+        // primvars (Hydra adds their dirty bits to a topology change), and
+        // stale ones (removed primvars, fvar channels) must not survive.
+        // The transforms only come with the commit when they are dirty,
+        // which a topology change doesn't make them, so keep them; the
+        // commit overwrites them if they did change.
+        MeshData &existing = it->second;
+        const GfMatrix4d transform = existing.transform;
+        const GfMatrix4d transformInverse = existing.transformInverse;
+        existing = meshData;
+        existing.transform = transform;
+        existing.transformInverse = transformInverse;
         return;
     }
 
@@ -659,10 +673,34 @@ _IsVertexAnimated(const HydraPassthroughRenderData::MeshData &mesh,
     return false;
 }
 
+// Welds (or, for vertex-animated meshes, deindexes) every mesh of a raw
+// extracted copy, in place.
+void
+_WeldRenderData(HydraPassthroughRenderData::RenderData *renderData)
+{
+    for (auto& meshEntry : renderData->meshes) {
+        HydraPassthroughRenderData::MeshData &mesh = meshEntry.second;
+        if (mesh.vertexAnimated) {
+            // See MeshData::vertexAnimated.
+            PackagingUtil::DeindexMesh(&mesh);
+        } else {
+            PackagingUtil::WeldMesh(&mesh, &mesh.outputCorners);
+        }
+        mesh.vertexLayoutHash = _ComputeVertexLayoutHash("welded", mesh);
+    }
+}
+
 } // anonymous namespace
 
 HydraPassthroughRenderData::RenderData
 HydraPassthroughRenderData::ExtractRenderDataCopy() const {
+    // Extraction can take a while (copying, deindexing or welding a large
+    // scene), so let other Python threads run. Does nothing when called
+    // without the GIL. Nothing copied under the mutexes below may need the
+    // GIL (e.g. a VtValue holding a Python object): Python-facing getters
+    // take the same mutexes while holding it.
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
+
     RenderData renderData;
     {
         const std::lock_guard<std::mutex> lock1(_meshMutex);
@@ -718,6 +756,8 @@ HydraPassthroughRenderData::ExtractRenderDataCopy() const {
 
 HydraPassthroughRenderData::RenderData
 HydraPassthroughRenderData::ExtractDeindexedRenderDataCopy() const {
+    TF_PY_ALLOW_THREADS_IN_SCOPE(); // See ExtractRenderDataCopy.
+
     RenderData renderData = ExtractRenderDataCopy();
     for (auto& meshEntry : renderData.meshes) {
         PackagingUtil::DeindexMesh(&meshEntry.second);
@@ -729,17 +769,10 @@ HydraPassthroughRenderData::ExtractDeindexedRenderDataCopy() const {
 
 HydraPassthroughRenderData::RenderData
 HydraPassthroughRenderData::ExtractWeldedRenderDataCopy() const {
+    TF_PY_ALLOW_THREADS_IN_SCOPE(); // See ExtractRenderDataCopy.
+
     RenderData renderData = ExtractRenderDataCopy();
-    for (auto& meshEntry : renderData.meshes) {
-        MeshData &mesh = meshEntry.second;
-        if (mesh.vertexAnimated) {
-            // See MeshData::vertexAnimated.
-            PackagingUtil::DeindexMesh(&mesh);
-        } else {
-            PackagingUtil::WeldMesh(&mesh, &mesh.outputCorners);
-        }
-        mesh.vertexLayoutHash = _ComputeVertexLayoutHash("welded", mesh);
-    }
+    _WeldRenderData(&renderData);
     return renderData;
 }
 
@@ -1035,6 +1068,8 @@ HydraPassthroughRenderData::GetTopologyChangedIds() const
 HydraPassthroughRenderData::AnimationData
 HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
 {
+    TF_PY_ALLOW_THREADS_IN_SCOPE(); // See ExtractRenderDataCopy.
+
     // The mode is validated here; the packaging util trusts its inputs.
     const bool isWelded = mode == _animTokens->welded;
     if (mode != _animTokens->raw && mode != _animTokens->deindexed &&
@@ -1058,7 +1093,9 @@ HydraPassthroughRenderData::ExtractAnimationCopy(const TfToken& mode) const
     const RenderData base = ExtractRenderDataCopy();
     std::optional<RenderData> weldLayout;
     if (isWelded) {
-        weldLayout = ExtractWeldedRenderDataCopy();
+        // From the same snapshot as base, so the weld mapping matches it.
+        weldLayout = base;
+        _WeldRenderData(&*weldLayout);
     }
 
     return AnimUtil::PackageAnimation(

@@ -83,6 +83,9 @@ public:
 
 private:
 
+    // _SetRendererPlugin, _CreateRenderTasks and _InsertSceneIndices build
+    // Hydra objects: call them with _HydraGlobalsMutex held (see
+    // renderManager.cpp).
     bool _SetRendererPlugin(const TfToken& id);
     bool _CreateRenderTasks();
     // Create the stage scene index and the chain on top of it, and insert
@@ -109,11 +112,12 @@ private:
     std::unique_ptr<HdRenderIndex> _renderIndex;
     HdPluginRenderDelegateUniqueHandle _renderDelegate;
 
-    // There is one engine per render manager. Engines hold no shared state.
-    // The only constraint I can see with multiple engines is that only one can
-    // Execute() against a single render index at a time. Since each manager
-    // has its own render index and delegate, this does not need any locking
-    // and clients don't need to be careful about multiple render managers 
+    // There is one engine per render manager. Only one Execute() may run
+    // against a render index at a time; each manager has its own render
+    // index and delegate, so managers render concurrently without locking.
+    // Building and tearing down the Hydra objects does touch Hydra's global
+    // registries, so that is serialized (see _HydraGlobalsMutex in
+    // renderManager.cpp).
     std::unique_ptr<HdEngine> _engine;
 };
 

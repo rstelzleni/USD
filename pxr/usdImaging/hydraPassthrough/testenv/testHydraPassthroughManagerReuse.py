@@ -5,7 +5,7 @@
 # another stage, leave it, and re-synced prims replace their data rather
 # than adding to it.
 
-from pxr import HydraPassthrough, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
+from pxr import Gf, HydraPassthrough, Sdf, Usd, UsdGeom, UsdLux, UsdShade, Vt
 import unittest
 
 PREFIX = '/HdPassthroughSceneDelegate'
@@ -119,6 +119,44 @@ class TestManagerReuse(unittest.TestCase):
             self.assertEqual(len(params()), count)
             names = [p.name for p in params()]
             self.assertEqual(len(names), len(set(names)))
+        finally:
+            m.Cleanup()
+
+    def test_TopologyResyncKeepsTransform(self):
+        # A topology re-sync replaces the mesh's entry; the transform, which
+        # a topology change doesn't dirty, must survive it, and the resent
+        # data must come back whole. The second render re-syncs the topology even
+        # at the same time: the first render's time-varying probe leaves
+        # the time-varying data dirty.
+        stage = Usd.Stage.CreateInMemory()
+        stage.SetStartTimeCode(1)
+        mesh = _quad(stage, '/Quad')
+        mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray([4]), 1.0)
+        mesh.GetFaceVertexCountsAttr().Set(Vt.IntArray([3]), 2.0)
+        mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray([0, 1, 2, 3]), 1.0)
+        mesh.GetFaceVertexIndicesAttr().Set(Vt.IntArray([0, 1, 2]), 2.0)
+        mesh.AddTranslateOp().Set(Gf.Vec3d(5, 6, 7))
+        expected = Gf.Matrix4d().SetTranslate(Gf.Vec3d(5, 6, 7))
+
+        m = HydraPassthrough.RenderManager()
+        m.Initialize(HydraPassthrough.RenderSettings())
+        try:
+            data = m.GetRenderData()
+
+            def state():
+                mesh = data.GetMesh(PREFIX + '/Quad')
+                return (mesh.transform,
+                        sorted(p.name for p in mesh.GetAllPrimvars()),
+                        list(mesh.GetPoints().GetValue()))
+
+            m.Render(stage)
+            first = state()
+            self.assertEqual(first[0], expected)
+            self.assertIn('points', first[1])
+            m.Render(stage)
+            self.assertEqual(state(), first)
+            m.Render(stage, Usd.TimeCode(2.0))
+            self.assertEqual(state()[:2], first[:2])
         finally:
             m.Cleanup()
 

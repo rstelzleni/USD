@@ -91,6 +91,7 @@ pxr_build_test(testHydraPassthroughValueDescriptor
 
 pxr_test_scripts(
     testenv/testHydraPassthroughCameraData.py
+    testenv/testHydraPassthroughConcurrency.py
     testenv/testHydraPassthroughForceQuadrangulate.py
     testenv/testHydraPassthroughGeomSubsets.py
     testenv/testHydraPassthroughInstancing.py
@@ -180,6 +181,16 @@ pxr_register_test(testHydraPassthroughAnimationTracks
 pxr_register_test(testHydraPassthroughManagerReuse
     PYTHON
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughManagerReuse"
+    EXPECTED_RETURN_CODE 0
+)
+
+# Concurrent managers; a short stress run (see the test for soak settings).
+# Reuses the animation harness's assets.
+pxr_register_test(testHydraPassthroughConcurrency
+    PYTHON
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHydraPassthroughConcurrency"
+    TESTENV testenv/testHydraPassthroughAnimation
+    ENV HDPT_STRESS_SECONDS=10
     EXPECTED_RETURN_CODE 0
 )
 

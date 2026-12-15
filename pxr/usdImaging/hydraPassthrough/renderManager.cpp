@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <vector>
 #include "mesh.h"
 
@@ -22,11 +23,40 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+namespace {
+
+// Hydra keeps process-wide registries that it changes without a lock when
+// render delegates, render indices and scene indices are created or
+// destroyed:
+// - HfPluginRegistry reference-counts plugins with a plain int and
+//   creates or deletes the shared plugin instance when the count leaves
+//   or reaches 0 (Hf_PluginEntry::IncRefCount/DecRefCount), so a manager
+//   being cleaned up can delete a renderer plugin another manager's
+//   delegate handle still uses.
+// - HdSceneIndexNameRegistry is a global map every new render index adds
+//   to (HdSceneIndexAdapterSceneDelegate's constructor).
+// Managers on different threads therefore build and tear down their Hydra
+// objects under this lock; rendering itself runs concurrently. Take it
+// only with the GIL released: its holder may need the GIL (releasing the
+// last reference to a stage that Python created), so a thread holding the
+// GIL must never wait for it.
+std::mutex &
+_HydraGlobalsMutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
+
+} // anonymous namespace
+
 HdPassthroughRenderManager::~HdPassthroughRenderManager() {
     Cleanup();
 }
 
 void HdPassthroughRenderManager::Initialize(const RenderSettings& settings) {
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
+    const std::lock_guard<std::mutex> lock(_HydraGlobalsMutex());
+
     // This is basically blind data for our use
     _driver = {TfToken("HdPassthroughDriver"), VtValue()};
 
@@ -171,6 +201,9 @@ void HdPassthroughRenderManager::Render(const UsdStageRefPtr& stage,
             // a path it never added, so the old stage's prims would stay;
             // and the native instancing scene indices downstream keep
             // state from the old stage.
+            // No known registry is touched here; locked to keep all scene
+            // index building under the one rule. See _HydraGlobalsMutex.
+            const std::lock_guard<std::mutex> lock(_HydraGlobalsMutex());
             _renderIndex->RemoveSceneIndex(_sceneIndex);
             _InsertSceneIndices();
         }
@@ -317,6 +350,12 @@ HdPassthroughRenderManager::GetDebugCounts() const {
 
 void HdPassthroughRenderManager::Cleanup()
 {
+    // Freeing a large render index takes a while, and holding the GIL
+    // during Hydra teardown can deadlock with Hydra threads that need it
+    // (see UsdImagingGLEngine's destructor).
+    TF_PY_ALLOW_THREADS_IN_SCOPE();
+    const std::lock_guard<std::mutex> lock(_HydraGlobalsMutex());
+
     // Destroy objects in opposite order of construction.
     _engine = nullptr;
 
@@ -352,7 +391,8 @@ bool HdPassthroughRenderManager::_SetRendererPlugin(const TfToken& id) {
     HdRendererPluginRegistry &registry =
         HdRendererPluginRegistry::GetInstance();
 
-    // UsdImagingGLEngine does this, what is it for?
+    // Creating a delegate can load a plugin; let other Python threads run
+    // (UsdImagingGLEngine does the same).
     TF_PY_ALLOW_THREADS_IN_SCOPE();
 
     _renderDelegate = registry.CreateRenderDelegate(id);
