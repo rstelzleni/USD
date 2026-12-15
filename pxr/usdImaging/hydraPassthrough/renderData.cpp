@@ -702,6 +702,8 @@ HydraPassthroughRenderData::ExtractRenderDataCopy() const {
 
     {
         const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
+        // Any prim, not only meshes (the loop below is mesh-only).
+        renderData.hasTimeVaryingData = !_timeVaryingLocators.empty();
         for (auto& meshEntry : renderData.meshes) {
             auto it = _timeVaryingLocators.find(meshEntry.first);
             meshEntry.second.vertexAnimated =
@@ -1022,6 +1024,13 @@ HydraPassthroughRenderData::SetTimeVaryingLocators(
 {
     const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
     _timeVaryingLocators = std::move(locators);
+}
+
+bool
+HydraPassthroughRenderData::HasTimeVaryingData() const
+{
+    const std::lock_guard<std::mutex> lock(_timeVaryingMutex);
+    return !_timeVaryingLocators.empty();
 }
 
 SdfPathVector
