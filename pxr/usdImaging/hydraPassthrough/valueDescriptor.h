@@ -97,7 +97,11 @@ public:
     /// VtArray<int> -> {1}
     /// VtArray<GfVec3f> -> {3}
     /// VtArray<GfMatrix4d> -> {4, 4}
+    /// VtArray<GfDualQuatd> -> {2, 4} (real, then dual)
+    /// VtArray<GfRange1f> -> {2}, VtArray<GfRange3f> -> {2, 3} (min, max)
+    /// VtArray<GfRect2i> -> {2, 2} (min corner, max corner)
     /// float -> {}
+    /// These match the element shape of VtArray's Python buffer protocol.
     /// Returns empty vector if not an array. note that this does not include
     /// array size, only dimensions of the contained type.
     std::vector<size_t> GetArrayItemDimension() const;

@@ -187,8 +187,6 @@ class TestAnimationTracks(unittest.TestCase):
             light.CreateIntensityAttr().Set(f, f)
         mesh.CreateVisibilityAttr().Set(UsdGeom.Tokens.inherited, 1.0)
         mesh.GetVisibilityAttr().Set(UsdGeom.Tokens.invisible, 2.0)
-
-        tracks = self._tracks(stage, 1, 3)
         quatPv = UsdGeom.PrimvarsAPI(mesh.GetPrim()).CreatePrimvar(
             'orient', Sdf.ValueTypeNames.Quatf, UsdGeom.Tokens.constant)
         quatPv.Set(Gf.Quatf(1, 0, 0, 0), 1.0)
@@ -281,8 +279,9 @@ class TestAnimationTracks(unittest.TestCase):
         else:
             self.fail('no track holding empty arrays: %s' % sorted(tracks))
 
-    def test_RangeTrackFallsBack(self):
-        # Ranges keep per-frame values (no buffer).
+    def test_RangeTrackBuffer(self):
+        # A camera's clipping range is a GfRange1f per frame: a buffer of
+        # (min, max) rows.
         stage = Usd.Stage.CreateInMemory()
         stage.SetStartTimeCode(1)
         camera = UsdGeom.Camera.Define(stage, '/Camera')
@@ -290,8 +289,14 @@ class TestAnimationTracks(unittest.TestCase):
         camera.GetClippingRangeAttr().Set(Gf.Vec2f(2, 200), 2.0)
         tracks = self._tracks(stage, 1, 2)
         track = tracks[(PREFIX + '/Camera', 'clippingRange')]
-        self.assertIsNone(self._check_buffer(track))
-        self.assertEqual(len(track.GetValues()), 2)
+        self._check_buffer(track)
+        buf = track.GetValueBuffer()
+        self.assertEqual(buf.GetTypeName(), 'VtArray<GfRange1f>')
+        self.assertEqual(buf.GetArrayItemDimension(), [2])
+        self.assertFalse(track.GetFrameValuesAreArrays())
+        view = memoryview(buf.GetValue())
+        self.assertEqual(view.shape, (2, 2))
+        self.assertEqual(view.tolist(), [[1, 100], [2, 200]])
 
     def test_ValueBufferFallback(self):
         # A point instancer whose instance count changes: the per-frame

@@ -441,14 +441,15 @@ public:
     /// a client gets them in one piece (one zero-copy numpy view in
     /// Python): buffer holds a VtArray<T> of frames.size() x
     /// elementsPerFrame elements, frame after frame, for T a number,
-    /// vector, matrix, quaternion or dual quaternion type. Quaternions are
+    /// vector, matrix, quaternion, dual quaternion, GfRange or GfRect2i
+    /// type (ranges and rects are stored min then max). Quaternions are
     /// stored (i, j, k, real), as are quaternion primvars, which Hydra
     /// delivers as GfVec4f. A track gets a buffer when every frame holds
     /// a T, or every frame holds a VtArray<T> of the same non-zero length.
     /// Other tracks keep one VtValue per frame in values instead, and
-    /// buffer is empty: strings, tokens, asset paths, ranges, arrays whose
-    /// length changes during the range or is 0, and frames of mixed types
-    /// or without a value.
+    /// buffer is empty: strings, tokens, asset paths, GfInterval, arrays
+    /// whose length changes during the range or is 0, and frames of mixed
+    /// types or without a value.
     ///
     /// interpolation is "step" for discrete values (visibility, instance
     /// indices, booleans, integers, tokens and strings) and "linear"

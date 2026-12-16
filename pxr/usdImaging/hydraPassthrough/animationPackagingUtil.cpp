@@ -67,12 +67,14 @@ namespace {
 // the Python buffer protocol (a subset of VT_ARRAY_PYBUFFER_TYPES in
 // vt/arrayPyBuffer.h, which this core library doesn't include because it
 // pulls in Python), so Python gets a zero-copy view of every buffer.
-// Ranges and GfRect2i are left out: HydraPassthroughValueDescriptor
-// misreports their element shape, so their tracks keep per-frame values.
+// GfInterval is left out (no buffer protocol: it carries open/closed
+// flags), so its tracks keep per-frame values.
 #define HDPT_TRACK_BUFFER_TYPES                 \
     VT_BUILTIN_NUMERIC_VALUE_TYPES              \
     VT_VEC_VALUE_TYPES                          \
     VT_MATRIX_VALUE_TYPES                       \
+    VT_GFRANGE_VALUE_TYPES                      \
+    ((GfRect2i, Rect2i))                        \
     ((GfQuath, Quath))                          \
     ((GfQuatf, Quatf))                          \
     ((GfQuatd, Quatd))                          \
@@ -94,10 +96,10 @@ _PackBuffer(const std::vector<VtValue> &values,
                 return false;
             }
         }
-        VtArray<T> buffer(values.size());
-        T *out = buffer.data();
+        VtArray<T> buffer;
+        buffer.reserve(values.size());
         for (const VtValue &v : values) {
-            *out++ = v.UncheckedGet<T>();
+            buffer.push_back(v.UncheckedGet<T>());
         }
         track->buffer = VtValue(std::move(buffer));
         track->elementsPerFrame = 1;
@@ -132,12 +134,22 @@ _PackBuffer(const std::vector<VtValue> &values,
 }
 
 // Sets the track's values: as one flat buffer when they allow it,
-// otherwise one VtValue per frame. See AnimationTrack. Takes values by
-// value so the per-frame copies are released as soon as they are packed.
+// otherwise one VtValue per frame. See AnimationTrack. values holds one
+// entry per frame in track->frames (set first); an entry is that frame's
+// whole value, e.g. a VtArray<GfVec3f> of points. Takes values by value so
+// the per-frame copies are released as soon as they are packed.
 void
 _SetTrackValues(std::vector<VtValue> values,
                 HydraPassthroughRenderData::AnimationTrack *track)
 {
+    // A buffer's frame count comes from track->frames, so a mismatch
+    // would misread it. Keep per-frame values instead.
+    if (!TF_VERIFY(values.size() == track->frames.size(),
+                   "%zu values for %zu frames", values.size(),
+                   track->frames.size())) {
+        track->values = std::move(values);
+        return;
+    }
     if (!values.empty()) {
 #define HDPT_PACK_TRACK(unused, elem)                                    \
         if (_PackBuffer<VT_TYPE(elem)>(values, track)) {                 \
