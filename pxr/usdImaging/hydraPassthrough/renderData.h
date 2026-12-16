@@ -54,7 +54,7 @@ public:
             : data(d), interpolation(interpolation) {}
 
         VtValue data;
-        HdInterpolation interpolation;
+        HdInterpolation interpolation = HdInterpolationConstant;
 
         // The type that would be used in glsl code.
         //
@@ -87,7 +87,7 @@ public:
     //     { channel: 0, indices: [...], primvars: ["st", "st2"] }
     //   ]
     struct FaceVaryingChannel {
-        int channel;
+        int channel = 0;
         VtValue indices;
         std::vector<TfToken> primvars;
     };
@@ -117,8 +117,8 @@ public:
     // whole mesh is drawn with the mesh's materialId.
     struct DrawGroup {
         SdfPath materialId;
-        int start;
-        int count;
+        int start = 0;
+        int count = 0;
     };
 
     class MeshData {
@@ -127,8 +127,8 @@ public:
         SdfPath materialId;
         bool visible{true};
         bool doubleSided{false};
-        GfMatrix4d transform;
-        GfMatrix4d transformInverse;
+        GfMatrix4d transform = GfMatrix4d(1.0);
+        GfMatrix4d transformInverse = GfMatrix4d(1.0);
         VtValue points;
         VtValue normals;
         // Triangulated indices, three per triangle, always. Note though
@@ -221,7 +221,7 @@ public:
         // Not wrapped to python, valid only so long as the rprim mesh exists
         //
         // We need this only to populate the face varying primvar index channels
-        HydraPassthroughFvarTopologyTracker *fvarTopologyTracker;
+        HydraPassthroughFvarTopologyTracker *fvarTopologyTracker = nullptr;
     };
 
     /// Data describing a scene graph instancer
@@ -271,8 +271,8 @@ public:
     class CameraData {
     public:
         SdfPath id;
-        GfMatrix4d transform;
-        GfMatrix4d projectionMatrix;
+        GfMatrix4d transform = GfMatrix4d(1.0);
+        GfMatrix4d projectionMatrix = GfMatrix4d(1.0);
         enum class Projection {
             Perspective,
             Orthographic
@@ -535,10 +535,11 @@ public:
     ///
     /// A mesh's data arrives two ways: Sync() sets visibility, instancing
     /// and the like, and the resource registry commit, which runs after
-    /// Sync(), sets transform, points, indices and primvars. With
-    /// topologyChanged the whole entry is replaced. Otherwise only the
-    /// fields Sync() sets are replaced and the committed data is kept, so a
-    /// re-sync without a topology change doesn't drop it.
+    /// Sync(), sets transform, points, indices and primvars; it only sends
+    /// what is dirty. With topologyChanged the entry is replaced, keeping
+    /// the committed data a topology change doesn't dirty (the
+    /// transforms). Otherwise only the fields Sync() sets are replaced
+    /// and the committed data is kept, so a re-sync doesn't drop it.
     void AddMesh(const SdfPath& id,
                  const MeshData& meshData,
                  bool topologyChanged = true);
@@ -617,6 +618,12 @@ public:
     /// or "welded": vertex data is in the layout of the matching
     /// Extract*RenderDataCopy (welded tracks reuse the base mesh's weld
     /// mapping; vertex-animated meshes are deindexed in both).
+    ///
+    /// Threads: the Extract* calls release the GIL. Separate render
+    /// managers may render and extract concurrently, but one manager's
+    /// render data must not be extracted while that manager renders or
+    /// cleans up, and the live getters (GetMesh and friends) return
+    /// pointers into it: use them from the thread that renders.
     AnimationData ExtractAnimationCopy(const TfToken& mode) const;
 
     /// Copy a potentially computed primvar source value into the render data.
