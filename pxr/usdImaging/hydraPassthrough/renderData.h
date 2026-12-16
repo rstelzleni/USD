@@ -399,6 +399,10 @@ public:
         TfHashMap<SdfPath, MaterialData, TfHash> materials;
         TfHashMap<SdfPath, SceneGraphInstancerData, TfHash> sceneGraphInstancers;
 
+        // Populated only in extracted copies.
+        // See HydraPassthroughRenderData::HasTimeVaryingData.
+        bool hasTimeVaryingData = false;
+
         const MeshData* GetMesh(const SdfPath& id) const;
         size_t GetMeshCount() const;
         const MeshData* GetMeshByIndex(size_t index) const;
@@ -531,9 +535,24 @@ public:
 
     /// Time-varying locators per prim (Hydra ids), as found by the render
     /// manager's probe. Extraction uses them to keep meshes with animated
-    /// vertex data out of welding; see MeshData::vertexAnimated.
+    /// vertex data out of welding (see MeshData::vertexAnimated), and
+    /// HasTimeVaryingData reports whether there are any.
     void SetTimeVaryingLocators(
         std::map<SdfPath, HdDataSourceLocatorSet> &&locators);
+
+    /// Whether a RenderAnimation of the rendered stage may produce tracks:
+    /// whether the render manager's probe found any data Hydra synced that
+    /// may vary over time. False means no tracks. True is conservative:
+    /// an attribute with several time samples counts even if they are all
+    /// equal, and RenderAnimation then produces no tracks for it.
+    /// Animation on prims Hydra doesn't sync (e.g. guide purpose) doesn't
+    /// count.
+    ///
+    /// Only meaningful after a successful Render: it is false before. It
+    /// describes the stage as it was when this manager first rendered it;
+    /// the probe doesn't run again for later edits to the same stage.
+    /// Extracted copies carry it (RenderData::hasTimeVaryingData).
+    bool HasTimeVaryingData() const;
 
     /// Animation recording.
     ///

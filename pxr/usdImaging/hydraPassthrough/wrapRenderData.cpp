@@ -323,6 +323,12 @@ _GetTrack(const _AnimRD::AnimationData &d, size_t index)
     return &d.tracks[index];
 }
 
+bool
+_RenderDataHasTimeVaryingData(const _AnimRD::RenderData &d)
+{
+    return d.hasTimeVaryingData;
+}
+
 SdfPathVector
 _GetTopologyChangedIds(const _AnimRD::AnimationData &d)
 {
@@ -388,6 +394,7 @@ wrapRenderData()
              &This::ExtractDeindexedRenderDataCopy)
         .def("ExtractWeldedRenderDataCopy",
              &This::ExtractWeldedRenderDataCopy)
+        .def("HasTimeVaryingData", &This::HasTimeVaryingData)
         .def("ExtractAnimationCopy", &::_ExtractAnimationCopy,
              (arg("mode")="deindexed"))
         ;
@@ -413,6 +420,7 @@ wrapRenderData()
         ;
 
     class_<This::RenderData>("RenderDataStruct", no_init)
+        .def("HasTimeVaryingData", &::_RenderDataHasTimeVaryingData)
         .def("GetMeshCount", &This::RenderData::GetMeshCount)
         .def("GetMesh", &This::RenderData::GetMesh,
              (arg("id")),
