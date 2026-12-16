@@ -437,9 +437,23 @@ public:
     /// (authored normals or computed smoothNormals), "primvars:<name>",
     /// "instanceTransforms", "instanceIndices", "instancePrimvars:<name>",
     /// camera and light field names (e.g. "focalLength", "intensity"), or
-    /// "params:<name>" for material parameters. values holds one entry per
-    /// frame. Vertex data uses the same layout as the extraction mode's
-    /// base meshes.
+    /// "params:<name>" for material parameters. GetValues() returns one
+    /// value per frame. Vertex data uses the same layout as the extraction
+    /// mode's base meshes.
+    ///
+    /// Numeric values are stored as one flat array for the whole track, so
+    /// a client gets them in one piece (one zero-copy numpy view in
+    /// Python): buffer holds a VtArray<T> of frames.size() x
+    /// elementsPerFrame elements, frame after frame, for T a number,
+    /// vector, matrix, quaternion, dual quaternion, GfRange or GfRect2i
+    /// type (ranges and rects are stored min then max). Quaternions are
+    /// stored (i, j, k, real), as are quaternion primvars, which Hydra
+    /// delivers as GfVec4f. A track gets a buffer when every frame holds
+    /// a T, or every frame holds a VtArray<T> of the same non-zero length.
+    /// Other tracks keep one VtValue per frame in values instead, and
+    /// buffer is empty: strings, tokens, asset paths, GfInterval, arrays
+    /// whose length changes during the range or is 0, and frames of mixed
+    /// types or without a value.
     ///
     /// interpolation is "step" for discrete values (visibility, instance
     /// indices, booleans, integers, tokens and strings) and "linear"
@@ -460,8 +474,26 @@ public:
         SdfPath id;
         TfToken property;
         std::vector<double> frames;
-        std::vector<VtValue> values;
         TfToken interpolation;
+
+        // All frames' values in one VtArray (frames x elementsPerFrame),
+        // or empty. See the class comment.
+        VtValue buffer;
+        // Elements per frame in buffer: 1 when each frame's value is a
+        // single element (e.g. transform), the array length when it is an
+        // array (e.g. points). Never 0 with a buffer; 0 without one.
+        size_t elementsPerFrame = 0;
+        // Whether each frame's value is an array (so GetValues returns
+        // VtArray<T> slices rather than single T values). A one-element
+        // array per frame and a single value per frame both have
+        // elementsPerFrame 1; this tells them apart.
+        bool frameValuesAreArrays = false;
+        // One value per frame, only for tracks without a buffer.
+        std::vector<VtValue> values;
+
+        // One value per frame, rebuilt from buffer when there is one: a
+        // copy of all of the track's data on each call. Prefer buffer.
+        std::vector<VtValue> GetValues() const;
     };
 
     /// Tracks for one recorded frame range; see RenderAnimation on the

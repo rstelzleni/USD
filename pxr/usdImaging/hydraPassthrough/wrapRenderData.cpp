@@ -299,7 +299,28 @@ _GetTrackFrames(const _AnimRD::AnimationTrack &t)
 std::vector<VtValue>
 _GetTrackValues(const _AnimRD::AnimationTrack &t)
 {
-    return t.values;
+    return t.GetValues();
+}
+
+std::optional<HydraPassthroughValueDescriptor>
+_GetTrackValueBuffer(const _AnimRD::AnimationTrack &t)
+{
+    if (t.buffer.IsEmpty()) {
+        return std::nullopt;
+    }
+    return HydraPassthroughValueDescriptor(t.buffer);
+}
+
+size_t
+_GetTrackElementsPerFrame(const _AnimRD::AnimationTrack &t)
+{
+    return t.elementsPerFrame;
+}
+
+bool
+_GetTrackFrameValuesAreArrays(const _AnimRD::AnimationTrack &t)
+{
+    return t.frameValuesAreArrays;
 }
 
 std::vector<double>
@@ -406,7 +427,18 @@ wrapRenderData()
         .def("GetFrames", &::_GetTrackFrames,
              return_value_policy<TfPySequenceToList>())
         .def("GetValues", &::_GetTrackValues,
-             return_value_policy<TfPySequenceToList>())
+             return_value_policy<TfPySequenceToList>(),
+             "One value per frame, rebuilt from the buffer: copies the "
+             "track's data on each call. Prefer GetValueBuffer.")
+        .def("GetValueBuffer", &::_GetTrackValueBuffer,
+             "All frames' values as one ValueDescriptor, or None (then use "
+             "GetValues). Its first dimension is len(GetFrames()) * "
+             "GetElementsPerFrame(); the element shape follows.")
+        .def("GetElementsPerFrame", &::_GetTrackElementsPerFrame,
+             "Elements per frame in GetValueBuffer(); 0 without a buffer.")
+        .def("GetFrameValuesAreArrays", &::_GetTrackFrameValuesAreArrays,
+             "Whether each frame's value is an array (e.g. points) rather "
+             "than one element (e.g. transform).")
         ;
 
     class_<This::AnimationData>("AnimationData", no_init)

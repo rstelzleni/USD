@@ -1,5 +1,6 @@
 #include "pxr/pxr.h"
 #include "valueDescriptor.h"
+#include "pxr/base/tf/pyOptional.h"
 
 #include "pxr/base/vt/typeHeaders.h"
 
@@ -608,6 +609,8 @@ wrapValueDescriptor()
         .def("GetArrayItemDimension", &This::GetArrayItemDimension)
         .def("GetArraySize", &This::GetArraySize)
         ;
+    // Wrapped functions elsewhere return std::optional<ValueDescriptor>.
+    TfPyOptional::python_optional<This>();
 
     enum_<This::ScalarType>("ScalarType")
         .value("Unknown", This::ScalarType::Unknown)

@@ -56,6 +56,11 @@ PackageAnimation(
     const HydraPassthroughRenderData::RenderData* weldLayout,
     const GetMeshCB& getMesh);
 
+/// One value per frame for \p track, rebuilt from its flat buffer when it
+/// has one; see HydraPassthroughRenderData::AnimationTrack::GetValues.
+std::vector<VtValue>
+UnpackTrackValues(const HydraPassthroughRenderData::AnimationTrack& track);
+
 } // namespace HydraPassthroughAnimationPackagingUtil
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -65,10 +65,22 @@ std::vector<size_t> _GeValueItemDimension(const VtArray<T>&) {
         return { 4 };
     }
     else if constexpr(GfIsGfDualQuat<T>::value) {
-        return { 8 };
+        // A real and a dual quaternion, as VtArray's buffer protocol has it.
+        return { 2, 4 };
     }
     else if constexpr(GfIsGfRange<T>::value) {
-        return { 2 };
+        // A min and a max. Matches the shape VtArray's Python buffer
+        // protocol reports (vt/arrayPyBuffer.cpp).
+        if constexpr (T::dimension == 1) {
+            return { 2 };
+        }
+        else {
+            return { 2, T::dimension };
+        }
+    }
+    else if constexpr(std::is_same_v<T, GfRect2i>) {
+        // Two corners, like a GfRange2.
+        return { 2, 2 };
     }
     // checks float, int, bool, string, etc. 
 #define PROCESS_ENTRY(unused, elem) \

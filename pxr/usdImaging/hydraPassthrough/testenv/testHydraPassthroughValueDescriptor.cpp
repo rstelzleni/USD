@@ -20,8 +20,10 @@
 #include "pxr/base/gf/quatd.h"
 #include "pxr/base/gf/dualQuatf.h"
 #include "pxr/base/gf/dualQuatd.h"
+#include "pxr/base/gf/range1f.h"
 #include "pxr/base/gf/range2f.h"
 #include "pxr/base/gf/range3d.h"
+#include "pxr/base/gf/rect2i.h"
 
 #include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/token.h"
@@ -960,8 +962,7 @@ static void testArrayGfDualQuatd() {
     TF_AXIOM(desc.ToString() == 
         "[((1, 0, 1, 0), (0, 1, 0, 0)), ((0, 1, 0, 0), (1, 0, 1, 0))]");
     TF_AXIOM(desc.GetArraySize() == 2);
-    TF_AXIOM(desc.GetArrayItemDimension().size() == 1);
-    TF_AXIOM(desc.GetArrayItemDimension()[0] == 8);
+    TF_AXIOM((desc.GetArrayItemDimension() == std::vector<size_t>{2, 4}));
     VtArray<GfDualQuatd> arr2 = desc.GetValue().Get<VtArray<GfDualQuatd>>();
     TF_AXIOM(arr2.size() == 2);
     TF_AXIOM(arr2[0] == GfDualQuatd(
@@ -996,8 +997,7 @@ static void testArrayGfRange2f() {
     TF_AXIOM(desc.GetTypeName() == "VtArray<GfRange2f>");
     TF_AXIOM(desc.ToString() == "[[(1, 2)...(3, 4)], [(5, 6)...(7, 8)]]");
     TF_AXIOM(desc.GetArraySize() == 2);
-    TF_AXIOM(desc.GetArrayItemDimension().size() == 1);
-    TF_AXIOM(desc.GetArrayItemDimension()[0] == 2);
+    TF_AXIOM((desc.GetArrayItemDimension() == std::vector<size_t>{2, 2}));
     VtArray<GfRange2f> arr2 = desc.GetValue().Get<VtArray<GfRange2f>>();
     TF_AXIOM(desc.GetScalarType() == HydraPassthroughValueDescriptor::ScalarType::Float);
     TF_AXIOM(desc.GetElementShape() == HydraPassthroughValueDescriptor::ElementShape::Range2);
@@ -1016,6 +1016,20 @@ static void testArrayGfRange2f() {
     TF_AXIOM(std::abs(r2min[1] - 6.0f) < 1e-10f);
     TF_AXIOM(std::abs(r2max[0] - 7.0f) < 1e-10f);
     TF_AXIOM(std::abs(r2max[1] - 8.0f) < 1e-10f);
+}
+
+// Item dimensions match the shape VtArray's Python buffer protocol gives.
+static void testArrayRangeItemDimensions() {
+    using Dims = std::vector<size_t>;
+    VtArray<GfRange1f> r1(1, GfRange1f(1.0f, 2.0f));
+    TF_AXIOM(HydraPassthroughValueDescriptor(VtValue(r1))
+                 .GetArrayItemDimension() == (Dims{2}));
+    VtArray<GfRange3d> r3(1);
+    TF_AXIOM(HydraPassthroughValueDescriptor(VtValue(r3))
+                 .GetArrayItemDimension() == (Dims{2, 3}));
+    VtArray<GfRect2i> rect(1);
+    TF_AXIOM(HydraPassthroughValueDescriptor(VtValue(rect))
+                 .GetArrayItemDimension() == (Dims{2, 2}));
 }
 
 int main(int argc, char *argv[])
@@ -1050,6 +1064,7 @@ int main(int argc, char *argv[])
     testArrayGfQuatf();
     testArrayGfDualQuatd();
     testArrayGfRange2f();
+    testArrayRangeItemDimensions();
 
     printf("Test SUCCEEDED\n");
 
