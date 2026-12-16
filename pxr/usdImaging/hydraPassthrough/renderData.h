@@ -399,9 +399,8 @@ public:
         TfHashMap<SdfPath, MaterialData, TfHash> materials;
         TfHashMap<SdfPath, SceneGraphInstancerData, TfHash> sceneGraphInstancers;
 
-        // Populated only in extracted copies (always false in the live
-        // render data's own struct). See
-        // HydraPassthroughRenderData::HasTimeVaryingData.
+        // Populated only in extracted copies.
+        // See HydraPassthroughRenderData::HasTimeVaryingData.
         bool hasTimeVaryingData = false;
 
         const MeshData* GetMesh(const SdfPath& id) const;
